@@ -63,6 +63,8 @@ def stable_thresholds(best, tolerance=0.01):
 def make_records(data, scores):
     if len(scores) != len(data.candidates):
         raise ValueError("score count does not match candidate count")
+    if any(not math.isfinite(score) or not 0.0 <= score <= 1.0 for score in scores):
+        raise ValueError("score must be finite and within [0, 1]")
     records = []
     for row, (start, end) in zip(data.rows, data.row_ranges):
         record = {
@@ -142,6 +144,8 @@ def fit_rejector(records, seed=731):
     train = [record for record in records if record["text"] != "NONE"]
     if not train:
         raise ValueError("no training records")
+    if any("target" not in record for record in train):
+        raise ValueError("training records need targets")
     labels = torch.tensor([float(record.get("target") == record["text"]
                                  and record.get("target") != "NONE") for record in train])
     if float(labels.sum()) == 0.0 or float(labels.sum()) == len(train):
@@ -150,7 +154,8 @@ def fit_rejector(records, seed=731):
     torch.manual_seed(seed)
     model = RejectionModel()
     model.mean.copy_(features.mean(dim=0))
-    model.std.copy_(features.std(dim=0, unbiased=False).clamp_min(1e-6))
+    std = features.std(dim=0, unbiased=False)
+    model.std.copy_(torch.where(std < 1e-6, torch.ones_like(std), std))
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.03, weight_decay=0.1)
     model.train()
     for _ in range(200):

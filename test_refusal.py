@@ -32,9 +32,12 @@ def dataset(rows, texts):
 
 def record(text="10", target="10", vertical="Goods", score=0.9, second=0.1, n_unique=2,
            n_candidates=3, best_occurrences=1, n_messages=2, has_unit=False):
-    return {"text": text, "target": target, "vertical": vertical, "score": score,
-            "second_score": second, "n_unique": n_unique, "n_candidates": n_candidates,
-            "best_occurrences": best_occurrences, "n_messages": n_messages, "has_unit": has_unit}
+    result = {"text": text, "vertical": vertical, "score": score,
+              "second_score": second, "n_unique": n_unique, "n_candidates": n_candidates,
+              "best_occurrences": best_occurrences, "n_messages": n_messages, "has_unit": has_unit}
+    if target != "__MISSING__":
+        result["target"] = target
+    return result
 
 
 class StableThresholdTests(unittest.TestCase):
@@ -111,6 +114,17 @@ class MakeRecordsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_records(data, [])
 
+    def test_invalid_scores_are_rejected(self):
+        data = dataset([row()], ["10"])
+        for score in (math.nan, math.inf, -0.1, 1.5):
+            with self.assertRaises(ValueError):
+                make_records(data, [score])
+
+    def test_missing_target_is_allowed_for_inference(self):
+        result = make_records(dataset([row(target="__MISSING__")], ["10"]), [0.9])
+        self.assertNotIn("target", result[0])
+        self.assertEqual(result[0]["text"], "10")
+
     def test_target_does_not_change_features(self):
         first = make_records(dataset([row(target="10")], ["10"]), [0.9])[0]
         second = make_records(dataset([row(target="20")], ["10"]), [0.9])[0]
@@ -131,6 +145,23 @@ class RejectionTests(unittest.TestCase):
             fit_rejector([record(text="NONE", target="NONE")])
         with self.assertRaises(ValueError):
             fit_rejector([record(target="10"), record(text="20", target="20")])
+
+    def test_fit_rejects_missing_target(self):
+        with self.assertRaises(ValueError):
+            fit_rejector([record(target="10"), record(target="__MISSING__")])
+
+    def test_constant_columns_use_unit_scale(self):
+        train = [record(target="10", has_unit=True),
+                 record(text="10", target="NONE", has_unit=True)]
+        model = fit_rejector(train)
+        self.assertTrue(torch.all(model.std == 1.0))
+        sparse = record(vertical="Unknown", target="10", has_unit=True)
+        features = torch.tensor([_features(sparse)], dtype=torch.float32)
+        with torch.no_grad():
+            logits = model(features)
+        self.assertTrue(torch.isfinite(logits).all())
+        self.assertLess(float(logits.abs().max()), 100)
+        self.assertTrue(math.isfinite(reject_scores(model, [sparse])[0]))
 
     def test_fit_and_scores_are_finite(self):
         model = fit_rejector([record(target="10"), record(target="NONE", score=0.2, second=0.05)])
