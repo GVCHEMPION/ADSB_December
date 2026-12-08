@@ -170,6 +170,9 @@ def screen():
     legacy = assert_legacy_features(rows)
     manifest = {"plan": PLAN, "source_sha256": source_hashes(),
                 "data_sha256": {p: digest(p) for p in ("train.csv", "val.csv")},
+                "baseline_artifacts_sha256": {p: digest(p) for p in (
+                    "artifacts/final_v1/model.pt", "artifacts/final_v1/report.json")},
+                "environment": {"torch": str(torch.__version__), "numpy": str(np.__version__)},
                 "cleaning": cleaning, "legacy_features": legacy,
                 "first_submission_sha256": digest("answer.csv")}
     (ROOT / "plan.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -246,6 +249,9 @@ def finalize():
     for name, expected in report["plan"]["data_sha256"].items():
         if digest(name) != expected:
             raise ValueError("Data changed after screening")
+    for name, expected in report["plan"]["baseline_artifacts_sha256"].items():
+        if digest(name) != expected:
+            raise ValueError("Baseline artifacts changed after screening")
     output = ROOT / "final"
     if output.exists():
         raise ValueError("Final evaluation already started")
