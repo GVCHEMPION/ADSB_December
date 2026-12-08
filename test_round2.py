@@ -1,7 +1,11 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from baseline import VERTICALS
-from round2 import PLAN, as_best, bucket, metrics, outer_split, paired_interval, predictions
+from round2 import PLAN, as_best, bucket, finalize, metrics, outer_split, paired_interval, predictions, screen
 
 
 class RoundTwoTests(unittest.TestCase):
@@ -56,6 +60,36 @@ class RoundTwoTests(unittest.TestCase):
         rows = [{"vertical": vertical, "target": "12,5к"} for vertical in VERTICALS]
         result = metrics(rows, ["12,5к", "12500", "NONE", "12,5к"])
         self.assertEqual(result["macro_f1"], 0.5)
+
+    def test_failed_gate_prevents_validation_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "screen_report.json").write_text(json.dumps({"winner": None}), encoding="utf-8")
+            with patch("round2.ROOT", root), patch("round2.load_rows") as loader:
+                with self.assertRaisesRegex(ValueError, "internal gate"):
+                    finalize()
+                loader.assert_not_called()
+            self.assertFalse((root / "final").exists())
+
+    def test_source_change_prevents_validation_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "screen_report.json").write_text(json.dumps({
+                "winner": "stable", "plan": {"source_sha256": {"code": "old"}}}), encoding="utf-8")
+            with patch("round2.ROOT", root), patch("round2.source_hashes", return_value={"code": "new"}), \
+                    patch("round2.load_rows") as loader:
+                with self.assertRaisesRegex(ValueError, "Source changed"):
+                    finalize()
+                loader.assert_not_called()
+
+    def test_screen_refuses_adaptive_rerun(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "screen_report.json").write_text("{}", encoding="utf-8")
+            with patch("round2.ROOT", root), patch("round2.load_rows") as loader:
+                with self.assertRaisesRegex(ValueError, "adaptive rerun"):
+                    screen()
+                loader.assert_not_called()
 
 
 if __name__ == "__main__":
