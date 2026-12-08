@@ -162,3 +162,13 @@ python round2.py final
 к Services. Ответы остальных категорий во втором варианте сохраняются
 из baseline. Новая отправка возможна только после внутреннего и val-допуска;
 целевой путь — `artifacts/encoder/submission/answer.csv`.
+
+Следующая серия объединения уже обученных моделей описана в
+[FUSION.md](FUSION.md):
+
+```powershell
+.venv\Scripts\python.exe fusion_trial.py
+```
+
+Для неё новый файл при прохождении допусков создаётся в
+`artifacts/fusion/submission/answer.csv`.
