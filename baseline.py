@@ -101,7 +101,7 @@ def normalize(text):
     return re.sub(r"\s+", " ", re.sub(r"\d+", "#", MASK.sub(" ", text).lower()))
 
 
-def feature_ids(row, candidate, candidates):
+def feature_ids(row, candidate, candidates, semantic=False):
     messages = row["messages"]
     text = messages[candidate.message]["text"]
     left = normalize(text[max(0, candidate.start - 160):candidate.start])
@@ -167,11 +167,14 @@ def feature_ids(row, candidate, candidates):
     for feature in list(features):
         if not feature.startswith(("char", "neighbor")):
             features.add(f"{row['vertical']}|{feature}")
+    if semantic:
+        from semantic_features import semantic_features
+        features.update(semantic_features(row, candidate, candidates))
     return sorted({zlib.crc32(feature.encode()) % DIMENSION for feature in features})
 
 
 class Encoded:
-    def __init__(self, rows):
+    def __init__(self, rows, semantic=False):
         self.rows = rows
         self.candidates = []
         self.row_ranges = []
@@ -183,7 +186,7 @@ class Encoded:
             start = len(self.candidates)
             for candidate in candidates:
                 self.candidates.append(candidate)
-                self.flat.extend(feature_ids(row, candidate, candidates))
+                self.flat.extend(feature_ids(row, candidate, candidates, semantic=semantic))
                 self.offsets.append(len(self.flat))
                 labels.append(float(candidate.text == row.get("target", "NONE")))
             self.row_ranges.append((start, len(self.candidates)))
