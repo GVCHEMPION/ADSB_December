@@ -57,7 +57,7 @@ python baseline.py --final --epochs 10 --learning-rate 0.003 --output artifacts/
 ## Проверки
 
 ```powershell
-python -m unittest -q
+.venv\Scripts\python.exe -m unittest -q
 python check_no_comments.py
 python validate_submission.py --answer artifacts/final_v1/answer.csv
 ```
@@ -144,3 +144,21 @@ python round2.py final
 Дополнительная оценка val выполняется только для зафиксированного победителя.
 Новый ответ создаётся в `artifacts/round2/submission/answer.csv` после прохождения
 финального допуска. Корневой файл первой отправки не перезаписывается.
+
+## Контекстный энкодер
+
+Подготовлена отдельная uv-среда `.venv` и закреплённая локальная модель.
+Происхождение, разрешение на зависимости, проверки и протокол:
+[NEURAL.md](NEURAL.md).
+
+Для полного набора тестов с нейронным компонентом используется эта среда:
+
+```powershell
+.venv\Scripts\python.exe -m unittest -q
+.venv\Scripts\python.exe encoder_trial.py
+```
+
+Эксперимент сравнивает самостоятельный энкодер и его применение только
+к Services. Ответы остальных категорий во втором варианте сохраняются
+из baseline. Новая отправка возможна только после внутреннего и val-допуска;
+целевой путь — `artifacts/encoder/submission/answer.csv`.
