@@ -102,6 +102,15 @@ class SemanticFeatureTests(unittest.TestCase):
         self.assertIn("sem:bargain=next", pairs["30"])
         self.assertIn("sem:bargain=prev", pairs["27"])
 
+    def test_overlapping_money_mentions_share_position(self):
+        messages = [{"side": False, "text": "За 30 тысяч ... затем 40"}]
+        _, candidates, features = build(messages)
+        pairs = {c.text: f for c, f in zip(candidates, features)}
+        self.assertIn("sem:pos=first", pairs["30"])
+        self.assertIn("sem:pos=first", pairs["30 тысяч"])
+        self.assertIn("sem:offers=2", pairs["30"])
+        self.assertIn("sem:offers=2", pairs["30 тысяч"])
+
     def test_reference_seller_category(self):
         messages = [
             {"side": True, "text": "Продана за 60000"},

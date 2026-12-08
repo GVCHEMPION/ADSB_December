@@ -1,4 +1,5 @@
 import re
+from functools import lru_cache
 
 BID = ("предлаг", "предлож", "дам", "даю", "готов", "забер", "беру", "возьм", "купл", "заплач", "отдам", "отдаю", "максимум", "бюджет", "рассчит", "рассмотр", "могу", "устроит", "подойд", "соглас", "договор")
 BUDGET = ("бюджет", "максимум", "потолок", "рассчит", "располаг", "устроит", "подойд", "приемлем", "ориентир", "не более", "не дороже")
@@ -11,9 +12,14 @@ QUESTION = ("сколько", "почем", "почём", "торг", "скин"
 FEE = ("доставк", "комисси", "сбор", "налог", "процент", "пересыл", "оформлен", "сервисн", "страхов", "доплат", "растамож", "пошлин")
 SELL_CLIENT = ("выкуп", "выкупа", "оцените", "оценк", "оценива", "сколько дадите", "сколько дадут", "готов отдать", "продать", "продаю", "продам", "сдам", "сдаю", "сдать", "принимаете", "берете", "берёте", "заберете", "минимум", "отдам")
 BUY_SERVICE = ("ищу", "нужен", "нужна", "нужно", "требует", "заказать", "услуг", "сделайте", "сделать", "ремонт", "уборк", "перевозк", "грузчик", "мастер", "специалист", "консультац", "обучен", "курс", "сопровожд", "подготов")
+BID_CONTEXT = BID + BUDGET + ACCEPT + REFUSAL
+
+@lru_cache(maxsize=64)
+def _pattern(stems):
+    return re.compile(rf"(?<![а-яё])(?:{'|'.join(re.escape(s) for s in stems)})")
 
 def _cue(text, stems):
-    return any(re.search(rf"(?<![а-яё]){re.escape(s)}", text) for s in stems)
+    return bool(_pattern(stems).search(text))
 
 def _exact(text, words):
     return bool(set(re.findall(r"[а-яёa-z]+", text)) & set(words))
@@ -49,6 +55,7 @@ def _clause(text, start, end, radius=70):
         right = end + match.start()
     return text[left:right].lower()
 
+@lru_cache(maxsize=4096)
 def _present(window):
     result = set()
     if _cue(window, BID) or _exact(window, ("за", "дам")): result.add("bid")
@@ -62,8 +69,9 @@ def _present(window):
     if _cue(window, FEE): result.add("fee")
     if _cue(window, SELL_CLIENT): result.add("sell_client")
     if _cue(window, BUY_SERVICE): result.add("buy_service")
-    return result
+    return frozenset(result)
 
+@lru_cache(maxsize=4096)
 def _intent(window):
     present = _present(window)
     for name in ("sell_client", "buy_service", "refusal", "question", "fee", "reference",
@@ -72,9 +80,20 @@ def _intent(window):
             return name
     return "neutral"
 
-def _intent_of(row, candidate):
-    text = row["messages"][candidate.message]["text"]
-    return _intent(_clause(text, candidate.start, candidate.end))
+@lru_cache(maxsize=4096)
+def _cluster_index(candidates):
+    ordered = sorted(candidates, key=lambda c: (c.message, c.start, c.end))
+    clusters, ends, message = [], [], None
+    for candidate in ordered:
+        if clusters and candidate.message == message and candidate.start < ends[-1]:
+            clusters[-1].append(candidate)
+            ends[-1] = max(ends[-1], candidate.end)
+        else:
+            clusters.append([candidate])
+            ends.append(candidate.end)
+            message = candidate.message
+    index = {candidate: number for number, cluster in enumerate(clusters) for candidate in cluster}
+    return index, len(clusters)
 
 def _neighbor_buyer(messages, index, step):
     position = index + step
@@ -119,16 +138,14 @@ def semantic_features(row, candidate, candidates):
     if accept_after: features.add("sem:accept=after")
     if neg_before or neg_after: features.add(f"sem:{vertical}|{intent}|neg")
     if accept_after: features.add(f"sem:{vertical}|{intent}|accept")
-    offers = [c for c in candidates if _intent_of(row, c) in ("bid", "budget", "accept")]
-    if candidate in offers:
-        index = offers.index(candidate)
-        features.add(f"sem:pos={'first' if index == 0 else 'last' if index == len(offers) - 1 else 'middle'}")
-    else:
-        features.add("sem:pos=other")
-    features.add(f"sem:offers={min(4, len(offers))}")
+    index, total = _cluster_index(tuple(candidates))
+    number = index.get(candidate)
+    position = "first" if number == 0 else "last" if number == total - 1 else "middle" if number is not None else "other"
+    features.add(f"sem:pos={position}")
+    features.add(f"sem:offers={min(4, total)}")
     for label, step in (("prev", -1), ("next", 1)):
         low = _neighbor_buyer(messages, candidate.message, step).lower()
-        if _amount_like(low) and (_cue(low, BID + BUDGET + ACCEPT + REFUSAL) or _exact(low, ("да", "нет"))):
+        if _amount_like(low) and (_cue(low, BID_CONTEXT) or _exact(low, ("да", "нет"))):
             features.add(f"sem:bargain={label}")
     role = "buyer" if messages[candidate.message].get("side") is False else "seller"
     features.add(f"sem:source={role}")
