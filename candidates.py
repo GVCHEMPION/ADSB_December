@@ -78,7 +78,7 @@ def parse_amount(text: str) -> Optional[float]:
     if not text:
         return None
     t = text.lower().replace("\u00a0", " ").replace("\u2009", " ").replace("\u202f", " ")
-    m = re.search(r"\d+(?:(?:[ .,] ?)\d+)*", t)
+    m = re.search(r"\d+(?:(?:[ .,:] ?)\d+)*", t)
     if not m:
         return None
     value = _to_number(m.group(0))
@@ -100,7 +100,7 @@ def parse_amount(text: str) -> Optional[float]:
 
 def _scrub(text: str) -> str:
     chars = list(text)
-    for m in re.finditer(r"<MASK[^>]*>(?:.*?</MASK>)?|\\u[0-9a-fA-F]{4}", text, re.S):
+    for m in re.finditer(r"<MASK[^>]*>.*?</MASK>|<[^>]*>|\\u[0-9a-fA-F]{4}", text, re.S):
         for i in range(m.start(), m.end()):
             chars[i] = "\x00"
     return "".join(chars)

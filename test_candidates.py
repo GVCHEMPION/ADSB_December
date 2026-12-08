@@ -93,6 +93,13 @@ class CandidateTests(unittest.TestCase):
         self.assertFalse(any("100" in c.text or "MASK" in c.text for c in result))
         self.assertIn("300", [c.text for c in result])
 
+    def test_real_placeholders_hide_digits(self):
+        text = "<ADDRESS_HOUSE-#1> <PHONE-#0> 500"
+        result = extract_candidates([{"side": False, "text": text}])
+        self.assertIn("500", [c.text for c in result])
+        self.assertFalse(any("ADDRESS" in c.text or "PHONE" in c.text or "#" in c.text for c in result))
+        self.assertFalse(any(c.text in {"1", "0", "#1", "#0"} for c in result))
+
     def test_literal_unicode_escape_ignored(self):
         text = r"цена \u0031\u0032 500"
         result = extract_candidates([{"side": False, "text": text}])
@@ -129,6 +136,10 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(parse_amount("2.5кк"), 2500000.0)
         self.assertEqual(parse_amount("2,2 млн.руб"), 2200000.0)
         self.assertEqual(parse_amount("24 тысяч рублей"), 24000.0)
+
+    def test_colon_grouped_amount(self):
+        self.assertEqual(parse_amount("10:000 тр"), 10000000.0)
+        self.assertEqual(parse_amount("500:000₽"), 500000.0)
 
     def test_candidate_is_frozen(self):
         c = Candidate(0, 0, 3, "500", 500.0)
