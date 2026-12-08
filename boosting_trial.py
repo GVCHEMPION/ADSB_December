@@ -13,7 +13,7 @@ from baseline import Encoded, VERTICALS, clean_train, load_rows, tune_thresholds
 from fusion import blend_scores
 from fusion_trial import check_sources
 from refusal import make_records
-from round2 import apply_policy, as_best, digest, metrics, outer_split, paired_interval, predictions
+from round2 import apply_policy, as_best, digest, metrics, outer_split, paired_interval
 from structural_features import (
     NUMERIC_KEYS, SEMANTIC_DIM, STACK_DIM, STACK_KEYS, STRUCTURAL_DIM, matrix,
 )
@@ -336,7 +336,7 @@ def fit_config(model, fit_matrix, labels, tune_matrix, tune_data, evaluation_mat
     threshold = tune_thresholds(as_best(make_records(tune_data, tune_scores)))
     scores = score_estimator(estimator, evaluation_matrix)
     records = make_records(evaluation_data, scores)
-    texts = predictions(records, scores, threshold)
+    texts, _ = apply_policy(records, None, threshold)
     return estimator, threshold, scores, records, texts
 
 
