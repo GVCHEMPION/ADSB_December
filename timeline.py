@@ -55,8 +55,10 @@ def _entries(row, candidate):
             "quote": _quote(message["text"], spans),
         })
     if len(result) > MAX_TURNS:
+        remote = len(result)
         result = result[:2] + result[-2:]
-    return result
+        return result, remote
+    return result, len(result)
 
 
 def _entry_text(entry):
@@ -110,22 +112,35 @@ class TimelineTokenized(Tokenized):
     def _remember(self, row, candidate, metadata):
         self._audit[self._key(row, candidate)] = metadata
 
-    def _empty_metadata(self, reason, entries=()):
+    @staticmethod
+    def _selected(entries):
+        return [
+            {"message": entry["message"], "side": entry["side"], "role": entry["role"],
+             "spans": entry["spans"], "quote": entry["quote"]}
+            for entry in entries
+        ]
+
+    def _legacy_metadata(self, row, candidate, radius, neighbors, encoded, reason,
+                         entries=(), remote=0):
+        query, context = _text_pair(row, candidate, radius, neighbors)
+        query_ids = _ids(self.tokenizer, query)
+        local_full = _ids(self.tokenizer, context)
+        specials = self.tokenizer.num_special_tokens_to_add(pair=True)
+        available = max(0, self.max_length - len(query_ids) - specials)
+        used = min(len(local_full), max(0, len(encoded["input_ids"]) - len(query_ids) - specials))
         return {
-            "selected_entries": [
-                {"message": entry["message"], "side": entry["side"], "role": entry["role"],
-                 "spans": entry["spans"], "quote": entry["quote"]}
-                for entry in entries
-            ],
+            "selected_entries": self._selected(entries),
             "visible_entries": [],
             "dropped_entries": [entry["message"] for entry in entries],
-            "timeline_tokens": 0, "local_tokens_full": 0, "local_tokens_used": 0,
-            "local_truncated": False, "distant_turns_count": len(entries),
-            "budget_available": 0, "used_tokens": 0, "fallback": reason,
+            "timeline_tokens": 0, "local_tokens_full": len(local_full),
+            "local_tokens_used": used, "local_truncated": used < len(local_full),
+            "distant_turns_count": remote, "selected_turns_count": len(entries),
+            "budget_available": available, "used_tokens": len(encoded["input_ids"]),
+            "fallback": reason,
         }
 
     def _audit_metadata(self, entries, accepted, dropped, query_ids, local_full, local_used,
-                        timeline_text, encoded, available):
+                        timeline_text, encoded, available, remote):
         timeline_ids = _ids(self.tokenizer, timeline_text) if timeline_text else []
         visible = []
         cursor_text = ""
@@ -137,18 +152,14 @@ class TimelineTokenized(Tokenized):
             visible.append({"message": entry["message"], "tokens": total - cursor_tokens})
             cursor_tokens = total
         return {
-            "selected_entries": [
-                {"message": entry["message"], "side": entry["side"], "role": entry["role"],
-                 "spans": entry["spans"], "quote": entry["quote"]}
-                for entry in entries
-            ],
+            "selected_entries": self._selected(entries),
             "visible_entries": visible,
             "dropped_entries": [entry["message"] for entry in dropped],
             "timeline_tokens": len(timeline_ids),
             "local_tokens_full": len(local_full),
             "local_tokens_used": len(local_used),
             "local_truncated": len(local_used) < len(local_full),
-            "distant_turns_count": len(entries),
+            "distant_turns_count": remote, "selected_turns_count": len(entries),
             "budget_available": available,
             "used_tokens": len(encoded["input_ids"]),
             "fallback": None,
@@ -157,12 +168,14 @@ class TimelineTokenized(Tokenized):
     def _encode(self, row, candidate, radius, neighbors):
         if radius != LOCAL_RADIUS or not neighbors:
             encoded = super()._encode(row, candidate, radius, neighbors)
-            self._remember(row, candidate, self._empty_metadata("fallback_params"))
+            self._remember(row, candidate, self._legacy_metadata(
+                row, candidate, radius, neighbors, encoded, "fallback_params"))
             return encoded
-        entries = _entries(row, candidate)
+        entries, remote = _entries(row, candidate)
         if not entries:
             encoded = super()._encode(row, candidate, radius, neighbors)
-            self._remember(row, candidate, self._empty_metadata("no_remote"))
+            self._remember(row, candidate, self._legacy_metadata(
+                row, candidate, radius, neighbors, encoded, "no_remote"))
             return encoded
         query, context = _text_pair(row, candidate, radius, neighbors)
         query_ids = _ids(self.tokenizer, query)
@@ -171,26 +184,34 @@ class TimelineTokenized(Tokenized):
         open_positions = _marker_positions(local_full, self._open_id)
         if len(close_positions) != 1 or len(open_positions) != 1:
             encoded = super()._encode(row, candidate, radius, neighbors)
-            self._remember(row, candidate, self._empty_metadata("local_marker_missing", entries))
+            self._remember(row, candidate, self._legacy_metadata(
+                row, candidate, radius, neighbors, encoded, "local_marker_missing",
+                entries, remote))
             return encoded
         required = close_positions[0] + 1
         available = self.max_length - len(query_ids) - self.tokenizer.num_special_tokens_to_add(pair=True)
         timeline_budget = min(self.timeline_max_tokens, available - required)
         if timeline_budget <= 0:
             encoded = super()._encode(row, candidate, radius, neighbors)
-            self._remember(row, candidate, self._empty_metadata("timeline_budget_empty", entries))
+            self._remember(row, candidate, self._legacy_metadata(
+                row, candidate, radius, neighbors, encoded, "timeline_budget_empty",
+                entries, remote))
             return encoded
         accepted, dropped, timeline_text = _fit_entries(self.tokenizer, entries, timeline_budget)
         if not accepted:
             encoded = super()._encode(row, candidate, radius, neighbors)
-            self._remember(row, candidate, self._empty_metadata("timeline_empty", entries))
+            self._remember(row, candidate, self._legacy_metadata(
+                row, candidate, radius, neighbors, encoded, "timeline_empty",
+                entries, remote))
             return encoded
         timeline_ids = _ids(self.tokenizer, timeline_text)
         local_budget = available - len(timeline_ids)
         local_used = local_full[:local_budget]
         if local_budget < required or len(_marker_positions(local_used, self._close_id)) != 1:
             encoded = super()._encode(row, candidate, radius, neighbors)
-            self._remember(row, candidate, self._empty_metadata("local_marker_lost", entries))
+            self._remember(row, candidate, self._legacy_metadata(
+                row, candidate, radius, neighbors, encoded, "local_marker_lost",
+                entries, remote))
             return encoded
         encoded = self.tokenizer.prepare_for_model(
             query_ids, pair_ids=local_used + timeline_ids, add_special_tokens=True,
@@ -203,7 +224,7 @@ class TimelineTokenized(Tokenized):
             raise ValueError("Price markers lost in timeline input")
         self._remember(row, candidate, self._audit_metadata(
             entries, accepted, dropped, query_ids, local_full, local_used, timeline_text,
-            encoded, available,
+            encoded, available, remote,
         ))
         return encoded
 
@@ -211,8 +232,8 @@ class TimelineTokenized(Tokenized):
         summary = {
             "candidates": len(self.timeline_metadata), "selected_turns": 0, "visible_turns": 0,
             "dropped_turns": 0, "distant_turns": 0, "local_truncated": 0,
-            "fallback_candidates": 0, "no_chronology": 0, "timeline_tokens": 0,
-            "used_tokens": 0,
+            "fallback_candidates": 0, "no_remote_candidates": 0, "no_chronology": 0,
+            "timeline_tokens": 0, "used_tokens": 0,
         }
         for metadata in self.timeline_metadata:
             summary["selected_turns"] += len(metadata["selected_entries"])
@@ -220,8 +241,10 @@ class TimelineTokenized(Tokenized):
             summary["dropped_turns"] += len(metadata["dropped_entries"])
             summary["distant_turns"] += metadata["distant_turns_count"]
             summary["local_truncated"] += int(metadata["local_truncated"])
-            summary["fallback_candidates"] += int(metadata["fallback"] is not None)
-            summary["no_chronology"] += int(metadata["fallback"] == "no_remote")
+            reason = metadata["fallback"]
+            summary["fallback_candidates"] += int(reason not in (None, "no_remote"))
+            summary["no_remote_candidates"] += int(reason == "no_remote")
+            summary["no_chronology"] += int(reason == "no_remote")
             summary["timeline_tokens"] += metadata["timeline_tokens"]
             summary["used_tokens"] += metadata["used_tokens"]
         return summary

@@ -25,6 +25,7 @@ from validate_submission import validate
 OUTPUT = Path("artifacts/timeline")
 ENCODER = Path("artifacts/encoder")
 FINAL = Path("artifacts/final_v1")
+V2_REPORT = Path("artifacts/fusion/final/report.json")
 HISTORICAL_CV = "0.8179066987"
 V2_FLOOR = 0.8063737379376091
 TIMELINE_SETTINGS = {
@@ -73,6 +74,7 @@ def timeline_state(context):
     ]
     state["checkpoint_sha256"] = {str(path): digest(path) for path in checkpoints}
     state["reference_sha256"]["artifacts/encoder/report.json"] = digest(ENCODER / "report.json")
+    state["reference_sha256"]["artifacts/fusion/final/report.json"] = digest(V2_REPORT)
     return state
 
 
@@ -85,6 +87,14 @@ def require_historical(historical):
     value = f"{historical['metrics']['macro_f1']:.10f}"
     if value != HISTORICAL_CV:
         raise ValueError("Historical v2 macro-F1 differs")
+
+
+def v2_prior(path=None):
+    path = V2_REPORT if path is None else Path(path)
+    prior = read_json(path)["val"]
+    if f"{prior['macro_f1']:.10f}" != f"{V2_FLOOR:.10f}":
+        raise ValueError("V2 validation floor differs")
+    return prior
 
 
 def validate_encoder_cache(fold, calibration, evaluation, cached):
@@ -220,12 +230,14 @@ def cv(output=OUTPUT):
     context["encoder_report"] = read_json(ENCODER / "report.json")
     historical = historical_reproduction(context)
     require_historical(historical)
+    prior = v2_prior()
     state = timeline_state(context)
     plan = {
         "protocol": "timeline-cv-v1", "phase": "cv_only", "state": state,
         "settings": TIMELINE_SETTINGS, "data_sha256": context["fusion_plan"]["data_sha256"],
         "model_revision": REVISION, "cleaning": context["cleaning"],
         "historical_cv": HISTORICAL_CV, "historical_metrics": historical["metrics"],
+        "validation_floor_source": str(V2_REPORT), "validation_prior": prior,
         "cache": "artifacts/fusion/fold_*/score_vectors.json",
         "deploy": "explicit, after review",
     }
@@ -301,7 +313,7 @@ def deploy(output=OUTPUT):
         validation_base, validation_timeline, "probability"))
     texts, probabilities = apply_policy(records, None, thresholds)
     result = metrics(records, texts)
-    prior = read_json(FINAL / "report.json")["val"]
+    prior = v2_prior()
     passed = validation_passed(result, prior)
     torch.save({"state_dict": {key: value.detach().cpu() for key, value in model.state_dict().items()},
                 "revision": REVISION, "settings": TIMELINE_SETTINGS}, folder / "ranker.pt")

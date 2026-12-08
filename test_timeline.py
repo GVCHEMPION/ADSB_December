@@ -129,6 +129,24 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(torch.equal(base.labels, data.labels))
         self.assertEqual(base.features, data.features)
         self.assertTrue(all(item["fallback"] == "no_remote" for item in data.timeline_metadata))
+        self.assertEqual(data.timeline_summary["used_tokens"],
+                         sum(len(feature["input_ids"]) for feature in data.features))
+        self.assertEqual(data.timeline_summary["no_remote_candidates"], len(data.timeline_metadata))
+        self.assertEqual(data.timeline_summary["fallback_candidates"], 0)
+        self.assertTrue(all(item["budget_available"] > 0 for item in data.timeline_metadata))
+
+    def test_long_no_history_records_budget_and_truncation(self):
+        rows = [row("a", [
+            message(True, "?" * 110), message(False, "!" * 110),
+            message(False, "За 12 тысяч " + "!" * 300), message(True, "?" * 110),
+            message(False, "!" * 110),
+        ])]
+        data = TimelineTokenized(rows, self.tokenizer, max_length=256)
+        self.assertEqual(data.timeline_summary["used_tokens"],
+                         sum(len(feature["input_ids"]) for feature in data.features))
+        self.assertTrue(all(item["budget_available"] > 0 for item in data.timeline_metadata))
+        self.assertTrue(any(item["local_truncated"] for item in data.timeline_metadata))
+        self.assertGreater(sum(item["local_tokens_full"] for item in data.timeline_metadata), 0)
 
     def test_remote_buyer_offer_survives_seller_refusal(self):
         rows = [row("a", [message(False, "За 100 тысяч возьму"), message(True, "Нет, за 150 тысяч"),
@@ -167,6 +185,9 @@ class TimelineTests(unittest.TestCase):
         metadata = first.timeline_metadata[current_index(first, 5)]
         self.assertEqual([entry["message"] for entry in metadata["selected_entries"]],
                          [0, 1, 9, 10])
+        self.assertEqual(metadata["distant_turns_count"], 6)
+        self.assertEqual(metadata["selected_turns_count"], 4)
+        self.assertGreaterEqual(first.timeline_summary["distant_turns"], 6)
         self.assertEqual(first.timeline_metadata, second.timeline_metadata)
         self.assertEqual(first.timeline_summary, second.timeline_summary)
 

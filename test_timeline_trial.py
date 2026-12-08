@@ -1,8 +1,11 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
+import timeline_trial
 from baseline import VERTICALS
 from candidates import Candidate
 from refusal import make_records
@@ -36,6 +39,28 @@ class TrialGuardTests(unittest.TestCase):
         dropped["Services"] = 0.9 - PLAN["validation_category_max_drop"] - 0.001
         self.assertFalse(validation_passed(result(0.95, dropped), prior))
         self.assertTrue(validation_passed(result(0.95, dropped | {"Services": 0.881}), prior))
+
+    def test_transport_drop_uses_v2_prior_not_v1(self):
+        v1 = result(0.9)
+        v1["Transport"] = category(0.8825622775800712)
+        v2 = result(0.9)
+        v2["Transport"] = category(0.911340206185567)
+        new = result(0.95)
+        new["Transport"] = category(0.884)
+        self.assertTrue(validation_passed(new, v1))
+        self.assertFalse(validation_passed(new, v2))
+
+    def test_v2_prior_reads_v2_report_and_checks_floor(self):
+        with mock.patch.object(timeline_trial, "read_json",
+                               return_value={"val": result(V2_FLOOR)}) as reader:
+            prior = timeline_trial.v2_prior()
+            reader.assert_called_once_with(timeline_trial.V2_REPORT)
+        self.assertEqual(prior["macro_f1"], V2_FLOOR)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            path.write_text(json.dumps({"val": result(V2_FLOOR - 0.01)}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                timeline_trial.v2_prior(path)
 
     def test_failed_validation_never_reads_test(self):
         def explode():
