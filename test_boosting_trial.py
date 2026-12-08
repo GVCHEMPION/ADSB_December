@@ -35,6 +35,24 @@ def mini_data(target):
     return SimpleNamespace(rows=[row], candidates=[candidate], row_ranges=[(0, 1)])
 
 
+def multi_data():
+    rows = [
+        {
+            "chat_id": "a", "group": "ga", "vertical": "Goods", "target": "200",
+            "messages": [{"side": False, "text": "100 и 200"}],
+        },
+        {
+            "chat_id": "b", "group": "gb", "vertical": "Goods", "target": "NONE",
+            "messages": [{"side": False, "text": "400 и 500"}],
+        },
+    ]
+    candidates = [
+        Candidate(0, 0, 3, "100", 100.0), Candidate(0, 6, 9, "200", 200.0),
+        Candidate(0, 0, 3, "400", 400.0), Candidate(0, 6, 9, "500", 500.0),
+    ]
+    return SimpleNamespace(rows=rows, candidates=candidates, row_ranges=[(0, 2), (2, 4)])
+
+
 class BoostingTrialTests(unittest.TestCase):
     def test_six_predeclared_configs(self):
         expected = {
@@ -91,6 +109,23 @@ class BoostingTrialTests(unittest.TestCase):
                 "xgboost", fit_matrix, labels, tune_matrix, tune, evaluation_matrix, negative)
         self.assertEqual(first_threshold, second_threshold)
         self.assertEqual(first_scores, second_scores)
+
+    def test_fit_config_uses_per_chat_argmax_and_threshold(self):
+        tune = mini_data("100")
+        evaluation = multi_data()
+        fit_matrix = np.asarray([[0.2, 0.0], [0.8, 0.0]], dtype=np.float32)
+        labels = np.asarray([0, 1], dtype=np.int8)
+        tune_matrix = np.asarray([[0.6, 0.0]], dtype=np.float32)
+        evaluation_matrix = np.asarray(
+            [[0.4, 0.0], [0.9, 0.0], [0.1, 0.0], [0.55, 0.0]], dtype=np.float32)
+        with patch("boosting_trial.make_estimator", return_value=FakeEstimator()):
+            _, threshold, scores, records, texts = fit_config(
+                "xgboost", fit_matrix, labels, tune_matrix, tune, evaluation_matrix, evaluation)
+        self.assertAlmostEqual(threshold["Goods"], 0.6, places=6)
+        self.assertEqual(len(scores), 4)
+        self.assertEqual(len(records), 2)
+        self.assertEqual([record["text"] for record in records], ["200", "500"])
+        self.assertEqual(texts, ["200", "NONE"])
 
     def test_legacy_tie_keeps_first_candidate(self):
         row = {
