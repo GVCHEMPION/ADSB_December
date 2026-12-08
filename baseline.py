@@ -299,9 +299,12 @@ def write_predictions(path, best, thresholds):
     with open(path, encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
         rows = list(reader)
-        assert reader.fieldnames == ["chat_id", "target_price"]
-    assert [r["chat_id"] for r in rows] == identifiers
-    assert all(r["target_price"] for r in rows)
+        if reader.fieldnames != ["chat_id", "target_price"]:
+            raise ValueError("Invalid output header")
+    if [r["chat_id"] for r in rows] != identifiers:
+        raise ValueError("Output identifiers changed during CSV serialization")
+    if not all(r["target_price"] for r in rows):
+        raise ValueError("Empty output price")
 
 
 def error_cause(target, selected, available):
@@ -331,9 +334,9 @@ def write_errors(path, data, best, thresholds):
     return {v: dict(counts) for v, counts in breakdown.items()}
 
 
-def fit_model(fit, tune, epochs, device, select_epoch):
+def fit_model(fit, tune, epochs, device, select_epoch, learning_rate):
     model = Model().to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.01, weight_decay=0.03)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.03)
     best_f1, checkpoint, history = -1.0, None, []
     batches = list(range(0, len(fit.candidates), 512))
     rng = random.Random(731)
@@ -382,7 +385,7 @@ def run(args):
     tune = Encoded(splits["tune"])
     print(json.dumps({"fit_candidates": len(fit.candidates), "tune_candidates": len(tune.candidates),
                       "fit_coverage": fit.coverage(), "tune_coverage": tune.coverage()}), flush=True)
-    checkpoint, history = fit_model(fit, tune, args.epochs, device, not args.final)
+    checkpoint, history = fit_model(fit, tune, args.epochs, device, not args.final, args.learning_rate)
     torch.save(checkpoint, output / "model.pt")
     model = Model().to(device)
     model.load_state_dict(checkpoint["state_dict"])
@@ -391,6 +394,7 @@ def run(args):
         "thresholds": checkpoint["thresholds"], "tune": checkpoint["tune"], "history": history,
         "fit_coverage": fit.coverage(), "tune_coverage": tune.coverage(),
         "torch_version": str(torch.__version__), "device": str(device), "feature_dimension": DIMENSION,
+        "learning_rate": args.learning_rate,
         "split_rows": {k: len(v) for k, v in splits.items()},
         "source_sha256": {name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
                           for name in ("baseline.py", "candidates.py")},
@@ -423,8 +427,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--output", default="artifacts/internal")
+    parser.add_argument("--learning-rate", type=float, default=0.01)
     parser.add_argument("--final", action="store_true")
     args = parser.parse_args()
     if args.epochs < 1:
         parser.error("--epochs must be positive")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        parser.error("--learning-rate must be finite and positive")
     run(args)

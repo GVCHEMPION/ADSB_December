@@ -2,10 +2,13 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
-from baseline import Encoded, Model, clean_train, error_cause, evaluate, partition, tune_thresholds, write_predictions
+from baseline import Encoded, Model, clean_train, error_cause, evaluate, partition, run, tune_thresholds, write_predictions
+from validate_submission import validate
 
 
 def row(identifier, target="NONE", vertical="Goods", text="За 12,5к заберу"):
@@ -99,6 +102,49 @@ class BaselineTests(unittest.TestCase):
             restored.load_state_dict(torch.load(path, weights_only=True))
             with torch.no_grad():
                 self.assertTrue(torch.equal(expected, restored(indices, offsets)))
+
+    def test_submission_validation(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            test_path, answer_path = Path(folder) / "test.csv", Path(folder) / "answer.csv"
+            with test_path.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["chat_id", "vertical", "payload"])
+                writer.writerow(["007", "Goods", json.dumps([{"side": False, "text": "За 12,5к заберу"}])])
+            write_predictions(answer_path, [(row("007"), 0.9, "12,5к")], {"Goods": 0.5})
+            self.assertEqual(validate(test_path, answer_path)["positive"], {"Goods": 1})
+            write_predictions(answer_path, [(row("007"), 0.9, "12500")], {"Goods": 0.5})
+            with self.assertRaises(ValueError):
+                validate(test_path, answer_path)
+
+    def test_final_protocol(self):
+        train = [row(str(i), str(1000 + i), text=f"За {1000 + i} заберу") for i in range(60)]
+        validation = [row("validation", "9000", text="За 9000 заберу")]
+        test = [row("test", text="За 8000 заберу")]
+        train.append(row("overlap", "9000", text="За 9000 заберу"))
+        captured = {}
+
+        def fake_fit(fit, tune, epochs, device, select_epoch, learning_rate):
+            captured["fit"] = {r["chat_id"] for r in fit.rows}
+            captured["tune"] = {r["chat_id"] for r in tune.rows}
+            self.assertEqual(epochs, 3)
+            self.assertFalse(select_epoch)
+            return {"state_dict": Model().state_dict(), "thresholds": dict.fromkeys(
+                ("Goods", "Transport", "Realty", "Services"), 0.5),
+                "epochs": epochs, "tune": {}}, []
+
+        with tempfile.TemporaryDirectory() as folder:
+            args = SimpleNamespace(final=True, output=folder, epochs=3, learning_rate=0.01)
+            sources = {"train.csv": train, "val.csv": validation, "test.csv": test}
+            with patch("baseline.load_rows", side_effect=lambda name: sources[name]), \
+                    patch("baseline.fit_model", side_effect=fake_fit), \
+                    patch("baseline.evaluate", wraps=evaluate) as evaluation:
+                run(args)
+            self.assertEqual(captured["fit"] | captured["tune"], {str(i) for i in range(60)})
+            self.assertFalse(captured["fit"] & captured["tune"])
+            evaluation.assert_called_once()
+            self.assertEqual([r["chat_id"] for r, _, _ in evaluation.call_args.args[0]], ["validation"])
+            self.assertTrue((Path(folder) / "answer.csv").exists())
 
 
 if __name__ == "__main__":
