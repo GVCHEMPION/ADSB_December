@@ -217,6 +217,23 @@ class Encoded:
         return result
 
 
+def dialog_weights(data):
+    total = len(data.candidates)
+    weights = torch.zeros(total, dtype=torch.float32)
+    expected = 0
+    for a, b in data.row_ranges:
+        if not (0 <= a <= b <= total) or a != expected:
+            raise ValueError("row_ranges must be continuous and non-overlapping")
+        if b > a:
+            weights[a:b] = 1.0 / (b - a)
+        expected = b
+    if expected != total:
+        raise ValueError("row_ranges must cover all candidates")
+    if total:
+        weights = weights / weights.mean()
+    return weights
+
+
 class Model(nn.Module):
     def __init__(self):
         super().__init__()
@@ -337,10 +354,20 @@ def write_errors(path, data, best, thresholds):
     return {v: dict(counts) for v, counts in breakdown.items()}
 
 
-def fit_model(fit, tune, epochs, device, select_epoch, learning_rate):
+def candidate_loss(logits, labels, weights=None):
+    if weights is None:
+        return nn.functional.binary_cross_entropy_with_logits(logits, labels)
+    if weights.shape != logits.shape:
+        raise ValueError("weights must match logits shape")
+    per_candidate = nn.functional.binary_cross_entropy_with_logits(logits, labels, reduction="none")
+    return (per_candidate * weights).mean()
+
+
+def fit_model(fit, tune, epochs, device, select_epoch, learning_rate, dialog_weighting=False):
     model = Model().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.03)
     best_f1, checkpoint, history = -1.0, None, []
+    weights = dialog_weights(fit).to(device) if dialog_weighting else None
     batches = list(range(0, len(fit.candidates), 512))
     rng = random.Random(731)
     for epoch in range(1, epochs + 1):
@@ -351,7 +378,7 @@ def fit_model(fit, tune, epochs, device, select_epoch, learning_rate):
             end = min(start + 512, len(fit.candidates))
             indices, offsets, labels = fit.batch(start, end, device)
             optimizer.zero_grad()
-            loss = nn.functional.binary_cross_entropy_with_logits(model(indices, offsets), labels)
+            loss = candidate_loss(model(indices, offsets), labels, None if weights is None else weights[start:end])
             loss.backward()
             optimizer.step()
             loss_sum += float(loss.detach()) * (end - start)
