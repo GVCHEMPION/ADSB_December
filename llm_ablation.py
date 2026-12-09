@@ -257,10 +257,8 @@ def _budget_hit(condition, response):
         return False
     tokens = _reasoning_tokens(response.get("usage"))
     if tokens is None:
-        usage = response.get("usage")
-        value = usage.get("completion_tokens") if isinstance(usage, dict) else None
-        tokens = value if type(value) is int else None
-    return tokens is not None and tokens >= REASONING_BUDGET
+        return None
+    return tokens >= REASONING_BUDGET
 
 
 def chat_completion(messages, schema, condition, alias=ALIAS, base_url="http://127.0.0.1:8087",
@@ -301,7 +299,8 @@ def collect_records(entries, responses, condition):
             "reasoning_char_count": 0, "reasoning_token_count": None,
             "reasoning_tokens_available": False, "reasoning_sha256": None,
             "reasoning_budget_hit": False,
-            "truncated": False, "final_json": False, "generated_tokens": None,
+            "truncated": False, "final_json": False, "json_syntax_valid": False,
+            "generated_tokens": None,
             "valid": False, "error": entry["error"],
             "error_type": (
                 "declared_skip" if entry["error"] in DECLARED_SKIPS else
@@ -330,22 +329,29 @@ def collect_records(entries, responses, condition):
                     record["error_type"] = "missing_response"
                 else:
                     try:
-                        decision = parse_response(raw)
-                    except ResponseError as error:
-                        record["error"] = str(error)
+                        json.loads(raw)
+                    except (ValueError, TypeError):
+                        record["error"] = "invalid json"
                         record["error_type"] = "json"
                     else:
-                        record["final_json"] = True
-                        result = validate_decision(decision, entry["dialogue"])
-                        if not result["valid"]:
-                            record["error"] = result["error"]
-                            record["error_type"] = "binding"
+                        record["json_syntax_valid"] = True
+                        try:
+                            decision = parse_response(raw)
+                        except ResponseError as error:
+                            record["error"] = str(error)
+                            record["error_type"] = "decision"
                         else:
-                            record["valid"] = True
-                            record["kind"] = decision["kind"]
-                            record["candidate_id"] = decision["candidate_id"]
-                            record["message"] = decision["message"]
-                            record["text"] = result["text"]
+                            record["final_json"] = True
+                            result = validate_decision(decision, entry["dialogue"])
+                            if not result["valid"]:
+                                record["error"] = result["error"]
+                                record["error_type"] = "binding"
+                            else:
+                                record["valid"] = True
+                                record["kind"] = decision["kind"]
+                                record["candidate_id"] = decision["candidate_id"]
+                                record["message"] = decision["message"]
+                                record["text"] = result["text"]
         records.append(record)
     return records
 
@@ -388,7 +394,55 @@ def _ordered(frame, records):
     return ordered
 
 
-def score_condition(frame, baseline, sparse, neural, entries, records):
+def condition_coverage(entries, records):
+    report = coverage(entries, records)
+    attempted = report["attempted"]
+    generated = report["generated_count"]
+    syntax_invalid = sum(record["error_type"] == "json" for record in records)
+    decision_invalid = sum(record["error_type"] == "decision" for record in records)
+    all_model_invalid = sum(
+        not record["valid"] and record["error_type"] not in ("declared_skip", "entry_error")
+        for record in records
+    )
+    report.update({
+        "invalid_responses": all_model_invalid,
+        "invalid_rate": all_model_invalid / attempted if attempted else 0.0,
+        "json_syntax_invalid": syntax_invalid,
+        "json_syntax_invalid_rate": syntax_invalid / generated if generated else 0.0,
+        "decision_invalid": decision_invalid,
+        "decision_invalid_rate": decision_invalid / generated if generated else 0.0,
+        "all_model_invalid": all_model_invalid,
+        "all_model_invalid_rate": all_model_invalid / attempted if attempted else 0.0,
+        "invalid_total": report["declared_skips"] + all_model_invalid,
+    })
+    return report
+
+
+def diagnostics(condition, records):
+    settings = condition_settings(condition)
+    generated = [record for record in records if record["raw"] is not None]
+    with_reasoning = [record for record in generated if record["reasoning_char_count"] > 0]
+    unavailable = [
+        record for record in generated if settings["reasoning"]
+        and not record["reasoning_tokens_available"]
+    ]
+    unknown_hit = [
+        record for record in generated if record["reasoning_budget_hit"] is None
+    ]
+    return {
+        "reasoning": settings["reasoning"],
+        "generated": len(generated),
+        "generated_with_reasoning": len(with_reasoning),
+        "reasoning_active": bool(settings["reasoning"] and with_reasoning),
+        "reasoning_char_sum": sum(record["reasoning_char_count"] for record in generated),
+        "generated_token_sum": sum(record["generated_tokens"] or 0 for record in generated),
+        "reasoning_tokens_unavailable": len(unavailable),
+        "reasoning_budget_hit_unknown": len(unknown_hit),
+        "finish_length": sum(record["truncated"] for record in records),
+    }
+
+
+def score_condition(frame, baseline, sparse, neural, entries, records, condition):
     route = route_flags(frame, sparse, neural)
     ordered = _ordered(frame, records)
     primary, diagnostic = compose(baseline, route, ordered)
@@ -411,7 +465,8 @@ def score_condition(frame, baseline, sparse, neural, entries, records):
             "all_llm_decisions": sum(record["valid"] for record in records),
         },
         "selected_kinds": dict(sorted(kinds.items())),
-        "coverage": coverage(entries, records),
+        "coverage": condition_coverage(entries, records),
+        "diagnostics": diagnostics(condition, records),
         "passed_screen": bool(
             primary_scores["macro_f1"] > baseline_scores["macro_f1"]
             and interval["low"] > 0
@@ -430,7 +485,7 @@ def build_report(frame, baseline, sparse, neural, entries, records):
     primaries = {}
     for condition in CONDITIONS:
         scored, primary = score_condition(
-            frame, baseline, sparse, neural, entries[condition], records[condition])
+            frame, baseline, sparse, neural, entries[condition], records[condition], condition)
         report["conditions"][condition] = scored
         primaries[condition] = primary
     plain = primaries["FS0R0"]
