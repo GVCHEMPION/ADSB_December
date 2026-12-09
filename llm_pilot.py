@@ -53,7 +53,7 @@ QWEN_MODEL_PIN = {
     "file": "Qwen3.5-4B-Q4_K_M.gguf",
     "bytes": 3032091584,
     "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
-    "alias": MODEL_ALIAS,
+    "alias": "adsb-qwen-extractor",
     "license": "Apache-2.0",
 }
 MODEL_PINS = {"gemma": MODEL_PIN, "qwen": QWEN_MODEL_PIN}
