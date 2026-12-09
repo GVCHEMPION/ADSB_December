@@ -77,7 +77,7 @@ revision `d775b8967a46d8beb110d444aa3b8938179e0dd8`, build `b10573`.
 завершились с exit 0. CUDA видит RTX 3080 Ti Laptop GPU, 16 383 MiB.
 Это подтверждает доступ к GPU; загрузка Gemma ещё требует отдельного smoke.
 
-Сервер планируется на `127.0.0.1:8087`, модель монтируется read-only.
+Сервер запущен на `127.0.0.1:8087`, модель монтируется read-only.
 Публикация порта на всех интерфейсах, privileged-контейнер и Docker socket
 не используются. Одна модель и один владелец GPU-прогона.
 Inference идёт только через localhost HTTP.
@@ -86,6 +86,14 @@ Inference идёт только через localhost HTTP.
 `--ctx-size 32768`, `--parallel 4`, GPU offload 99 слоёв.
 Для запроса используются `temperature: 0`, `max_tokens: 96`, seed 2841.
 Образ закреплён по digest; `latest` не подтягивается.
+
+Доступ защищён API-ключом из локального gitignored-файла
+`artifacts/llm_setup/server_api_key.txt`. Ключ не выводится в лог и план.
+Файл смонтирован read-only через `--api-key-file`, CORS ограничен
+`http://127.0.0.1:8087`. Без ключа `/v1/models` возвращает 401,
+с ключом подтверждён alias `adsb-extractor`; `/health` возвращает `ok`.
+Runtime manifest: `artifacts/llm_setup/runtime_manifest.json`.
+Секрет записывается с LF: CRLF добавляет лишний символ при чтении Linux-сервером.
 
 API проверен по README именно закреплённого commit:
 https://github.com/ggml-org/llama.cpp/blob/d775b8967a46d8beb110d444aa3b8938179e0dd8/tools/server/README.md
@@ -145,5 +153,29 @@ prompt и отбора, точного восстановления цены, fa
 Python-комментарии не добавляются. Полный suite запускается после сведения
 всех изменений, перед реальным пилотом.
 
-Первые две отправки сохраняются. Модельное качество на нашей задаче
-и реальный runtime JSON schema на Gemma до smoke не проверены.
+Первые две отправки сохраняются.
+
+До реального пилота прошли 231 тест, `check_no_comments.py` и
+`git diff --check`. Лог: `artifacts/llm_setup/tests.log`, exit 0.
+Проверены pairing всех 19 859 OOF-строк и target-независимость prompt
+для выбранных 512 диалогов; 201 диалог не содержит кандидатов,
+159 диалогов попали в маршрут Services/disagreement.
+Доказательства: `artifacts/llm_setup/pilot_preflight.json`,
+`recon_alignment_fixed.log`, exit 0.
+
+Живой Docker smoke проверил `/apply-template`, `/tokenize`,
+авторизацию и schema-constrained генерацию.
+Четыре сгенерированных JSON прошли межполевую проверку;
+ещё один пример без кандидатов корректно пропущен.
+Семантически правильны 4 из 5 синтетических примеров:
+Gemma ошибочно выбрала сумму скидки как цену покупки.
+Это подтверждает необходимость проверки качества отдельно от формата.
+Prompt после smoke не менялся.
+Доказательства: `artifacts/llm_setup/smoke_report.json`, `smoke.log`, exit 0.
+
+Команда реального пилота:
+
+```powershell
+$env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
+.venv\Scripts\python.exe llm_pilot.py --runtime-manifest artifacts/llm_setup/runtime_manifest.json
+```
