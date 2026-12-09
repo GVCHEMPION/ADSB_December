@@ -213,6 +213,37 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(diagnostic, ["base-a", "base-b"])
 
 
+class CoverageTests(unittest.TestCase):
+    def test_declared_skips_are_separate_from_model_invalid(self):
+        skipped = [row(f"skip-{index}", f"sg-{index}", text="Сколько стоит?")
+                   for index in range(201)]
+        attempted = [row(f"ok-{index}", f"og-{index}", text="За 10 тысяч")
+                     for index in range(311)]
+        entries = pilot.prepare_requests(skipped + attempted)
+        counts = {f"ok-{index}": 10 for index in range(311)}
+        bounded = pilot.apply_token_budget(entries, counts)
+        responses = {
+            f"ok-{index}": (
+                '{"kind":"offer","candidate_id":"c9","message":0}' if index < 19 else
+                '{"kind":"offer","candidate_id":"c1","message":0}'
+            )
+            for index in range(311)
+        }
+        records = pilot.collect_llm_records(bounded, responses)
+        result = pilot.coverage(bounded, records)
+        self.assertEqual(result["rows"], 512)
+        self.assertEqual(result["declared_skips"], 201)
+        self.assertEqual(result["attempted"], 311)
+        self.assertEqual(result["generated_count"], 311)
+        self.assertEqual(result["invalid_responses"], 19)
+        self.assertAlmostEqual(result["invalid_rate"], 19 / 311)
+        self.assertAlmostEqual(result["source_invalid_rate"], 19 / 311)
+        self.assertEqual(result["binding_invalid"], 19)
+        self.assertEqual(result["json_syntax_invalid"], 0)
+        self.assertEqual(result["invalid_total"], 220)
+        self.assertAlmostEqual(result["skip_rate"], 201 / 512)
+
+
 class PlanTests(unittest.TestCase):
     def test_plan_has_no_target_or_label_fields(self):
         rows = [row("a", "ga", target="98765"), row("b", "gb", "Services", target="NONE")]
@@ -273,15 +304,18 @@ class PlanTests(unittest.TestCase):
             }
             path = Path(folder, "runtime_manifest.json")
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            with patch.dict(pilot.MODEL_PIN, tiny, clear=True), \
-                    patch.dict(pilot.IMAGE_PIN, image, clear=True):
-                loaded = pilot.load_runtime_manifest(path)
+            with patch.dict(pilot.IMAGE_PIN, image, clear=True):
+                loaded = pilot.load_runtime_manifest(path, tiny)
                 actual = loaded["actual"]
                 self.assertEqual(actual["model_sha256"], sha)
                 self.assertEqual(actual["model_bytes"], len(data))
                 self.assertIn("runtime_manifest_sha256", actual)
                 self.assertIn("download_manifest_sha256", actual)
                 pilot.verify_runtime_unchanged(actual)
+                wrong = dict(tiny)
+                wrong["file"] = "other.gguf"
+                with self.assertRaises(ValueError):
+                    pilot.load_runtime_manifest(path, wrong)
                 model.write_bytes(b"tiny-gguF")
                 with self.assertRaises(ValueError):
                     pilot.verify_runtime_unchanged(actual)
@@ -314,8 +348,7 @@ class PlanTests(unittest.TestCase):
             }
             path = Path(folder, "runtime_manifest.json")
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            with patch.dict(pilot.MODEL_PIN, tiny, clear=True), \
-                    patch.dict(pilot.IMAGE_PIN, image, clear=True):
+            with patch.dict(pilot.IMAGE_PIN, image, clear=True):
                 for key, value in (
                     ("endpoint", "http://example.com:8087"),
                     ("model_sha256", "0" * 64),
@@ -326,14 +359,41 @@ class PlanTests(unittest.TestCase):
                     broken[key] = value
                     path.write_text(json.dumps(broken), encoding="utf-8")
                     with self.assertRaises(ValueError):
-                        pilot.load_runtime_manifest(path)
+                        pilot.load_runtime_manifest(path, tiny)
                 path.write_text(json.dumps(manifest), encoding="utf-8")
                 download.write_text(json.dumps({
                     "repo": "other/repo", "revision": tiny["revision"],
                     "files": [{"name": tiny["file"], "size": len(data), "sha256": sha}],
                 }), encoding="utf-8")
                 with self.assertRaises(ValueError):
-                    pilot.load_runtime_manifest(path)
+                    pilot.load_runtime_manifest(path, tiny)
+
+
+class ModelChoiceTests(unittest.TestCase):
+    def test_fixed_pins_and_choice_names(self):
+        self.assertIs(pilot.select_model("gemma"), pilot.MODEL_PIN)
+        self.assertIs(pilot.select_model("qwen"), pilot.QWEN_MODEL_PIN)
+        self.assertEqual(pilot.QWEN_MODEL_PIN["repo"], "ggml-org/Qwen3.5-4B-GGUF")
+        self.assertEqual(pilot.QWEN_MODEL_PIN["revision"],
+                         "8d43d974efc48399cb58957ad49c8b26bf5a109c")
+        self.assertEqual(pilot.QWEN_MODEL_PIN["file"], "Qwen3.5-4B-Q4_K_M.gguf")
+        self.assertEqual(pilot.QWEN_MODEL_PIN["bytes"], 3032091584)
+        self.assertEqual(pilot.QWEN_MODEL_PIN["sha256"],
+                         "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14")
+        with self.assertRaises(ValueError):
+            pilot.select_model("other")
+
+    def test_plan_runtime_uses_chosen_model_without_mutating_default(self):
+        qwen = pilot.select_model("qwen")
+        runtime = pilot.plan_runtime(qwen)
+        self.assertEqual(runtime["model"], qwen)
+        self.assertEqual(runtime["image"], pilot.IMAGE_PIN)
+        self.assertEqual(runtime["backend"], "llama.cpp-docker")
+        self.assertEqual(pilot.RUNTIME["model"], pilot.MODEL_PIN)
+        plan = pilot.build_plan(
+            {"sample": [], "rows": 0}, {"macro_f1": 0.0}, {}, {}, {}, runtime=runtime
+        )
+        self.assertEqual(plan["runtime"]["model"]["repo"], qwen["repo"])
 
 
 class RuntimeTests(unittest.TestCase):
