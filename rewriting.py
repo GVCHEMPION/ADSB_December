@@ -68,7 +68,10 @@ class RewriteTokenized(Tokenized):
 
     def _suffix(self, present):
         if not present:
-            return {"text": PREFIX + NO_CUES, "visible": [], "omitted": []}
+            text = PREFIX + NO_CUES
+            if self._count(text) <= self.suffix_budget:
+                return {"text": text, "visible": [], "omitted": []}
+            return {"text": "", "visible": [], "omitted": []}
         labels = []
         visible = []
         omitted = []
@@ -82,12 +85,16 @@ class RewriteTokenized(Tokenized):
                 visible.append(name)
             else:
                 omitted.append(name)
-        text = PREFIX + ", ".join(labels) if labels else PREFIX.rstrip()
-        return {"text": text, "visible": visible, "omitted": omitted}
+        if labels:
+            return {"text": PREFIX + ", ".join(labels), "visible": visible, "omitted": omitted}
+        return {"text": "", "visible": [],
+                "omitted": [name for name, _ in CUE_LABELS if name in present]}
 
     def _metadata(self, row, candidate, present, suffix, encoded, radius, neighbors, fallback):
         key = self._key(row, candidate)
         cues = [name for name, _ in CUE_LABELS if name in present]
+        if fallback in ("legacy_after_markers", "legacy_suffix_exceeds"):
+            suffix = {"text": "", "visible": [], "omitted": cues}
         return {
             "candidate_id": self._candidate_ids.get(key),
             "role": "buyer",
@@ -113,6 +120,14 @@ class RewriteTokenized(Tokenized):
         query, context = _text_pair(row, candidate, radius, neighbors)
         present = self._facts(row, candidate)
         suffix = self._suffix(present)
+        specials = self.tokenizer.num_special_tokens_to_add(pair=True)
+        allowed = self.max_length - specials
+        if self._count(query) > allowed or self._count(query + suffix["text"]) > allowed:
+            encoded = super()._encode(row, candidate, radius, neighbors)
+            self._audit[self._key(row, candidate)] = self._metadata(
+                row, candidate, present, suffix, encoded, radius, neighbors,
+                "legacy_suffix_exceeds")
+            return encoded
         encoded = self.tokenizer(
             query + suffix["text"], context, truncation="only_second", padding=False,
             max_length=self.max_length, return_attention_mask=True,

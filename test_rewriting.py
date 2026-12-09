@@ -82,6 +82,33 @@ class RewriteTokenizedTests(unittest.TestCase):
         self.assertLessEqual(metadata["suffix_tokens"], 12)
         self.assertGreater(len(metadata["omitted_cues"]), 0)
 
+    def test_zero_and_tiny_budgets_keep_suffix_within_budget(self):
+        all_cues = ("бюджет 100 тысяч предлагаю согласен рынок раньше дороже "
+                    "дорого сколько сбор продаю ищу")
+        for budget in (0, 3):
+            with self.subTest(budget=budget, cues=False):
+                data = RewriteTokenized(
+                    [row("a", [message(False, "12345")])], self.tokenizer,
+                    suffix_budget=budget)
+                metadata = data.rewrite_metadata[0]
+                self.assertEqual(metadata["suffix"], "")
+                self.assertEqual(metadata["suffix_tokens"], 0)
+                self.assertEqual(metadata["visible_cues"], [])
+                self.assertEqual(metadata["omitted_cues"], [])
+                self.assertLessEqual(metadata["suffix_tokens"], budget)
+            with self.subTest(budget=budget, cues=True):
+                data = RewriteTokenized(
+                    [row("a", [message(False, all_cues)])], self.tokenizer,
+                    suffix_budget=budget)
+                metadata = max(data.rewrite_metadata,
+                               key=lambda item: item["end"] - item["start"])
+                self.assertEqual(metadata["suffix"], "")
+                self.assertEqual(metadata["suffix_tokens"], 0)
+                self.assertEqual(metadata["visible_cues"], [])
+                self.assertEqual(metadata["omitted_cues"], cues(metadata["cues"]))
+                self.assertEqual(metadata["cues"], cues(metadata["cues"]))
+                self.assertLessEqual(metadata["suffix_tokens"], budget)
+
     def test_equal_amounts_and_distinct_spans(self):
         rows = [row("a", [message(False, "40 или 40")], target="40")]
         data = RewriteTokenized(rows, self.tokenizer)
@@ -132,9 +159,10 @@ class RewriteTokenizedTests(unittest.TestCase):
             data._encode(rows[0], out_of_range, 200, True)
 
     def test_long_query_and_candidate_fall_back_to_legacy(self):
-        text = " ".join(["100"] * 123)
+        prefix = "бюджет "
+        text = prefix + " ".join(["100"] * 123)
         long_row = row("long", [message(False, text)])
-        candidate = Candidate(0, 0, len(text), text, None)
+        candidate = Candidate(0, len(prefix), len(text), text[len(prefix):], None)
         data = RewriteTokenized([row("a", [message(False, "За 12 тысяч")])], self.tokenizer)
         primary = data._encode(long_row, candidate, 200, True)
         self.assertNotIn(data._close_id, primary["input_ids"])
@@ -144,7 +172,53 @@ class RewriteTokenizedTests(unittest.TestCase):
         self.assertLessEqual(len(fallback["input_ids"]), data.max_length)
         metadata = data._audit[data._key(long_row, candidate)]
         self.assertEqual(metadata["fallback"], "legacy_after_markers")
+        self.assertEqual(metadata["suffix"], "")
+        self.assertEqual(metadata["suffix_tokens"], 0)
+        self.assertEqual(metadata["visible_cues"], [])
+        self.assertEqual(metadata["omitted_cues"], cues(metadata["cues"]))
+        self.assertGreater(len(metadata["omitted_cues"]), 0)
+        self.assertEqual(metadata["used_tokens"], len(fallback["input_ids"]))
         self.assertGreater(len(long_row["messages"][0]["text"]), 48)
+
+    def test_long_query_suffix_caused_overbudget_uses_legacy(self):
+        prefix = ("бюджет предлагаю согласен рынок раньше дороже дорого "
+                  "сколько сбор продаю ищу")
+        text = prefix + " " + " ".join(["100"] * 225)
+        start = len(prefix) + 1
+        long_row = row("long", [message(False, text)])
+        candidate = Candidate(0, start, len(text), text[start:], None)
+        data = RewriteTokenized([row("a", [message(False, "За 12 тысяч")])], self.tokenizer)
+        encoded = data._encode(long_row, candidate, 200, True)
+        metadata = data._audit[data._key(long_row, candidate)]
+        self.assertEqual(metadata["fallback"], "legacy_suffix_exceeds")
+        self.assertEqual(metadata["suffix"], "")
+        self.assertEqual(metadata["suffix_tokens"], 0)
+        self.assertEqual(metadata["visible_cues"], [])
+        self.assertEqual(metadata["omitted_cues"], cues(metadata["cues"]))
+        self.assertEqual(metadata["cues"], cues(metadata["cues"]))
+        self.assertEqual(metadata["used_tokens"], len(encoded["input_ids"]))
+        self.assertLessEqual(len(encoded["input_ids"]), data.max_length)
+
+    def test_suffix_overbudget_prefers_marker_safe_legacy(self):
+        prefix = ("бюджет предлагаю согласен рынок раньше дороже дорого "
+                  "сколько сбор продаю ищу")
+        text = prefix + " 100"
+        start = len(prefix) + 1
+        long_row = row("long", [message(False, text)])
+        candidate = Candidate(0, start, len(text), text[start:], None)
+        data = RewriteTokenized([row("a", [message(False, "За 100")])], self.tokenizer,
+                                max_length=30)
+        encoded = data._encode(long_row, candidate, 200, True)
+        self.assertEqual(encoded["input_ids"].count(data._open_id), 1)
+        self.assertEqual(encoded["input_ids"].count(data._close_id), 1)
+        metadata = data._audit[data._key(long_row, candidate)]
+        self.assertEqual(metadata["fallback"], "legacy_suffix_exceeds")
+        self.assertEqual(metadata["suffix"], "")
+        self.assertEqual(metadata["suffix_tokens"], 0)
+        self.assertEqual(metadata["visible_cues"], [])
+        self.assertEqual(metadata["omitted_cues"], cues(metadata["cues"]))
+        self.assertEqual(metadata["used_tokens"], len(encoded["input_ids"]))
+        self.assertLessEqual(len(encoded["input_ids"]), data.max_length)
 
     def test_features_are_deterministic(self):
         rows = [row("a", [message(False, "Бюджет 100 тысяч доставка вопрос")])]

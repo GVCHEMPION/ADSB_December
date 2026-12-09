@@ -29,6 +29,10 @@ REWRITE_SETTINGS = {
     "seed": SETTINGS["seed"], "confidence": SETTINGS["confidence"],
     "bootstrap_samples": SETTINGS["bootstrap_samples"], "primary_weight": 0.5,
 }
+REWRITE_SOURCES = (
+    "rewriting.py", "rewriting_trial.py", "test_rewriting.py", "test_rewriting_trial.py",
+    "timeline_trial.py", *SOURCE_FILES,
+)
 
 
 def exclusive_write(path, payload):
@@ -50,10 +54,7 @@ def prepare_output(output=OUTPUT):
 def rewrite_state(context):
     state = freeze_state(context)
     state["rewrite_source_sha256"] = {
-        path: digest(path) for path in (
-            "rewriting.py", "rewriting_trial.py", "test_rewriting.py",
-            "test_rewriting_trial.py", *SOURCE_FILES,
-        )
+        path: digest(path) for path in REWRITE_SOURCES
     }
     state["model_manifest_sha256"] = digest(MODEL / "download_manifest.json")
     state["model_weights_sha256"] = digest(MODEL / "model.safetensors")

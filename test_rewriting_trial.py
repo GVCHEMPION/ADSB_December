@@ -4,8 +4,8 @@ from pathlib import Path
 
 from baseline import VERTICALS
 from rewriting_trial import (
-    HISTORICAL_CV, REWRITE_SETTINGS, exclusive_write, prepare_output, require_historical,
-    summarize,
+    HISTORICAL_CV, REWRITE_SETTINGS, REWRITE_SOURCES, exclusive_write, prepare_output,
+    require_historical, summarize,
 )
 
 
@@ -34,6 +34,10 @@ class RewritingTrialTests(unittest.TestCase):
         self.assertEqual(REWRITE_SETTINGS["bootstrap_samples"], 5000)
         self.assertEqual(REWRITE_SETTINGS["primary_weight"], 0.5)
         self.assertEqual(HISTORICAL_CV, "0.8179066987")
+
+    def test_source_hash_binds_runner_dependencies(self):
+        self.assertIn("timeline_trial.py", REWRITE_SOURCES)
+        self.assertIn("semantic_features.py", REWRITE_SOURCES)
 
     def test_historical_mismatch_blocks(self):
         require_historical({"metrics": {"macro_f1": 0.8179066986694556}})
