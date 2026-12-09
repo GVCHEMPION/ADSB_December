@@ -311,6 +311,18 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(actual["model_bytes"], len(data))
                 self.assertIn("runtime_manifest_sha256", actual)
                 self.assertIn("download_manifest_sha256", actual)
+                qwen_tiny = dict(tiny)
+                qwen_tiny["alias"] = "adsb-qwen-extractor"
+                qwen_manifest = dict(manifest)
+                qwen_manifest["model_alias"] = "adsb-qwen-extractor"
+                path.write_text(json.dumps(qwen_manifest), encoding="utf-8")
+                self.assertEqual(
+                    pilot.load_runtime_manifest(path, qwen_tiny)["model_alias"],
+                    "adsb-qwen-extractor",
+                )
+                with self.assertRaises(ValueError):
+                    pilot.load_runtime_manifest(path, tiny)
+                path.write_text(json.dumps(manifest), encoding="utf-8")
                 pilot.verify_runtime_unchanged(actual)
                 wrong = dict(tiny)
                 wrong["file"] = "other.gguf"
@@ -380,6 +392,9 @@ class ModelChoiceTests(unittest.TestCase):
         self.assertEqual(pilot.QWEN_MODEL_PIN["bytes"], 3032091584)
         self.assertEqual(pilot.QWEN_MODEL_PIN["sha256"],
                          "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14")
+        self.assertEqual(pilot.MODEL_PIN["alias"], "adsb-extractor")
+        self.assertEqual(pilot.QWEN_MODEL_PIN["alias"], "adsb-qwen-extractor")
+        self.assertNotEqual(pilot.MODEL_PIN["alias"], pilot.QWEN_MODEL_PIN["alias"])
         with self.assertRaises(ValueError):
             pilot.select_model("other")
 
@@ -541,6 +556,16 @@ class RuntimeTests(unittest.TestCase):
         with patch.object(pilot, "_get_json", new=lambda url, timeout=None: {"data": []}):
             with self.assertRaises(RuntimeError):
                 pilot.verify_model_alias()
+        with patch.object(pilot, "_get_json", new=lambda url, timeout=None: {
+            "data": [{"id": "adsb-extractor"}]
+        }):
+            with self.assertRaises(RuntimeError):
+                pilot.verify_model_alias(alias="adsb-qwen-extractor")
+        with patch.object(pilot, "_get_json", new=lambda url, timeout=None: {
+            "data": [{"id": "adsb-qwen-extractor"}]
+        }):
+            self.assertEqual(pilot.verify_model_alias(alias="adsb-qwen-extractor"),
+                             ["adsb-qwen-extractor"])
 
     def test_all_http_requests_use_bearer_key_from_env_file(self):
         captured = []
