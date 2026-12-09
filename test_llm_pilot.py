@@ -1,0 +1,360 @@
+import copy
+import io
+import json
+import tempfile
+from contextlib import redirect_stderr
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlparse
+
+import llm_pilot as pilot
+
+
+def message(text, side=False):
+    return {"side": side, "text": text}
+
+
+def row(chat_id, group, vertical="Goods", target="NONE", text="За 10 тысяч"):
+    return {
+        "chat_id": chat_id, "group": group, "vertical": vertical, "target": target,
+        "messages": [message(text)],
+    }
+
+
+def records(rows):
+    return [
+        {"chat_id": item["chat_id"], "group": item["group"],
+         "vertical": item["vertical"], "target": item["target"]}
+        for item in rows
+    ]
+
+
+class SelectionTests(unittest.TestCase):
+    def make_rows(self, per_vertical=130):
+        result = []
+        for vertical in pilot.VERTICALS:
+            for index in range(per_vertical):
+                result.append(row(f"{vertical}-{index}", f"{vertical}-group-{index}", vertical))
+        return result
+
+    def test_deterministic_target_independent_and_balanced(self):
+        rows = self.make_rows()
+        first = pilot.select_sample(rows)
+        changed = copy.deepcopy(rows)
+        for item in changed:
+            item["target"] = "999999"
+        second = pilot.select_sample(changed)
+        self.assertEqual([item["chat_id"] for item in first],
+                         [item["chat_id"] for item in second])
+        counts = {vertical: sum(item["vertical"] == vertical for item in first)
+                  for vertical in pilot.VERTICALS}
+        self.assertEqual(counts, {vertical: 128 for vertical in pilot.VERTICALS})
+        self.assertEqual(len({item["group"] for item in first}), 512)
+        self.assertEqual(len({item["chat_id"] for item in first}), 512)
+
+    def test_representative_group_uses_lowest_chat_id(self):
+        rows = [row("b", "same"), row("a", "same"), row("c", "other")]
+        chosen = {item["group"]: item for item in pilot.representative_rows(rows)}
+        self.assertEqual(chosen["same"]["chat_id"], "a")
+
+    def test_insufficient_category_rejected(self):
+        rows = [row(f"{vertical}-0", f"{vertical}-g", vertical) for vertical in pilot.VERTICALS]
+        with self.assertRaises(ValueError):
+            pilot.select_sample(rows)
+
+
+class AlignmentTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            row("a", "ga", "Goods", "10"), row("b", "gb", "Services", "NONE"),
+        ]
+
+    def test_alignment_returns_chat_index(self):
+        mapping = pilot.verify_alignment(
+            self.rows, records(self.rows), records(self.rows), records(self.rows)
+        )
+        self.assertEqual(mapping, {"a": 0, "b": 1})
+
+    def test_metadata_mismatch_fails_before_inference(self):
+        bad = records(self.rows)
+        bad[1]["target"] = "10"
+        with self.assertRaises(ValueError):
+            pilot.verify_alignment(self.rows, records(self.rows), bad, records(self.rows))
+
+    def test_duplicate_chat_id_rejected(self):
+        with self.assertRaises(ValueError):
+            pilot.map_chat_ids([row("a", "g1"), row("a", "g2")])
+
+
+class RoutingTests(unittest.TestCase):
+    def test_services_and_disagreement(self):
+        rows = [
+            row("a", "ga", "Services"), row("b", "gb", "Goods"), row("c", "gc", "Transport"),
+        ]
+        sparse = ["10", "10", "10"]
+        neural = ["10", "10", "20"]
+        self.assertEqual(pilot.route_flags(rows, sparse, neural), [True, False, True])
+
+    def test_composition_uses_baseline_off_route_or_invalid(self):
+        baseline = ["NONE", "10", "20"]
+        route = [True, True, False]
+        llm = [
+            {"valid": True, "text": "12"},
+            {"valid": False, "text": None},
+            {"valid": True, "text": "30"},
+        ]
+        primary, diagnostic = pilot.compose(baseline, route, llm)
+        self.assertEqual(primary, ["12", "10", "20"])
+        self.assertEqual(diagnostic, ["12", "10", "30"])
+
+    def test_outcome_counts_exact_text_and_none(self):
+        rows = [row(str(i), f"g{i}", "Goods", target)
+                for i, target in enumerate(("10", "NONE", "20", "30", "NONE"))]
+        baseline = ["10", "10", "NONE", "30", "NONE"]
+        candidate = ["11", "10", "20", "30", "NONE"]
+        counts = pilot.outcome_counts(rows, baseline, candidate)
+        self.assertEqual(counts["corrected"], 1)
+        self.assertEqual(counts["broken"], 1)
+        self.assertEqual(counts["unchanged_correct"], 2)
+        self.assertEqual(counts["unchanged_wrong"], 1)
+        self.assertEqual(counts["none_to_none"], 1)
+        self.assertEqual(counts["baseline_none"], 2)
+        self.assertEqual(counts["candidate_none"], 1)
+
+
+class RequestTests(unittest.TestCase):
+    def test_candidate_limit_is_skipped_not_truncated(self):
+        many = [message(f"{10 + index}") for index in range(pilot.CANDIDATE_LIMIT + 1)]
+        rows = [row("a", "ga"), {"chat_id": "b", "group": "gb", "vertical": "Goods",
+                                 "target": "NONE", "messages": many}]
+        entries = pilot.prepare_requests(rows)
+        self.assertIsNone(entries[0]["error"])
+        self.assertEqual(entries[0]["candidate_count"], 3)
+        self.assertEqual(entries[1]["error"], "candidate_limit")
+        self.assertNotIn("target", entries[0])
+        self.assertNotIn("target", entries[1])
+
+    def test_prompt_budget_skips_without_mutating_messages(self):
+        rows = [row("a", "ga"), row("b", "gb")]
+        entries = pilot.prepare_requests(rows)
+        before = copy.deepcopy(entries)
+        bounded = pilot.apply_token_budget(entries, {"a": 4096, "b": 4097})
+        self.assertIsNone(bounded[0]["error"])
+        self.assertEqual(bounded[0]["prompt_tokens"], 4096)
+        self.assertEqual(bounded[1]["error"], "prompt_too_long")
+        self.assertEqual(entries, before)
+        self.assertEqual(bounded[0]["messages"], before[0]["messages"])
+
+    def test_collect_parses_and_validates_raw_responses(self):
+        rows = [row("a", "ga", text="За 10 тысяч"), row("b", "gb")]
+        entries = pilot.apply_token_budget(
+            pilot.prepare_requests(rows), {"a": 20, "b": 20}
+        )
+        responses = {
+            "a": '{"kind":"offer","candidate_id":"c1","message":0}',
+            "b": '{"kind":"none","candidate_id":"NONE","message":null}',
+        }
+        collected = pilot.collect_llm_records(entries, responses)
+        self.assertTrue(collected[0]["valid"])
+        self.assertEqual(collected[0]["text"], "10 тысяч")
+        self.assertEqual(collected[0]["kind"], "offer")
+        self.assertTrue(collected[1]["valid"])
+        self.assertEqual(collected[1]["text"], "NONE")
+
+    def test_no_candidate_dialogue_stays_none(self):
+        rows = [row("a", "ga", text="Сколько стоит?")]
+        entries = pilot.prepare_requests(rows)
+        self.assertEqual(entries[0]["candidate_count"], 0)
+        self.assertEqual(pilot.decision_schema(entries[0])["properties"]["candidate_id"]["enum"],
+                         ["NONE"])
+        bounded = pilot.apply_token_budget(entries, {"a": 10})
+        collected = pilot.collect_llm_records(
+            bounded, {"a": '{"kind":"none","candidate_id":"NONE","message":null}'}
+        )
+        self.assertTrue(collected[0]["valid"])
+        self.assertEqual(collected[0]["text"], "NONE")
+
+    def test_invalid_or_missing_response_falls_back_to_baseline(self):
+        rows = [row("a", "ga"), row("b", "gb")]
+        entries = pilot.apply_token_budget(
+            pilot.prepare_requests(rows), {"a": 20, "b": 20}
+        )
+        collected = pilot.collect_llm_records(entries, {"a": "not json"})
+        self.assertFalse(collected[0]["valid"])
+        self.assertEqual(collected[0]["error"], "invalid json")
+        self.assertFalse(collected[1]["valid"])
+        self.assertEqual(collected[1]["error"], "missing_response")
+        primary, diagnostic = pilot.compose(
+            ["base-a", "base-b"], [True, True],
+            [{"valid": item["valid"], "text": item["text"]} for item in collected],
+        )
+        self.assertEqual(primary, ["base-a", "base-b"])
+        self.assertEqual(diagnostic, ["base-a", "base-b"])
+
+
+class PlanTests(unittest.TestCase):
+    def test_plan_has_no_target_or_label_fields(self):
+        rows = [row("a", "ga", target="98765"), row("b", "gb", "Services", target="NONE")]
+        entries = pilot.prepare_requests(rows)
+        sample = pilot.plan_sample(entries, [True, False])
+        plan = pilot.build_plan(sample, {"macro_f1": 0.1}, {"x": "y"}, {"r": "s"}, {"d": "h"})
+        text = json.dumps(plan, ensure_ascii=False)
+        self.assertNotIn("98765", text)
+        self.assertNotIn('"target"', text)
+        self.assertEqual(plan["sample"]["rows"], 2)
+        self.assertEqual(plan["runtime"]["model"]["repo"],
+                         "google/gemma-4-E2B-it-qat-q4_0-gguf")
+        self.assertEqual(plan["runtime"]["backend"], "llama.cpp-docker")
+
+    def test_exclusive_plan_and_started_output_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            pilot.guard_output(output)
+            pilot.create_plan(output / "plan.json", {"version": "x"})
+            with self.assertRaises(FileExistsError):
+                pilot.create_plan(output / "plan.json", {"version": "y"})
+            with self.assertRaises(FileExistsError):
+                pilot.guard_output(output)
+            (output / "inference.jsonl").write_text("", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                pilot.guard_output(output)
+
+    def test_runtime_manifest_is_required(self):
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                pilot.main([])
+
+    def test_runtime_manifest_must_match_pins_and_local_endpoint(self):
+        manifest = {
+            "image_digest": pilot.IMAGE_PIN["digest"], "container_id": "abc",
+            "model_path": f"models/{pilot.MODEL_PIN['file']}",
+            "model_sha256": pilot.MODEL_PIN["sha256"],
+            "endpoint": "http://127.0.0.1:8087", "model_alias": "adsb-extractor",
+            "ctx_size": 32768, "parallel": 4, "reasoning": "off",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "runtime_manifest.json")
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertEqual(pilot.load_runtime_manifest(path), manifest)
+            for key, value in (
+                ("endpoint", "http://example.com:8087"),
+                ("model_sha256", "0" * 64),
+                ("ctx_size", 16384),
+                ("reasoning", "on"),
+            ):
+                broken = dict(manifest)
+                broken[key] = value
+                path.write_text(json.dumps(broken), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    pilot.load_runtime_manifest(path)
+
+
+class RuntimeTests(unittest.TestCase):
+    def test_base_url_must_be_local_http_8087(self):
+        for value in (
+            "http://example.com:8087", "https://127.0.0.1:8087",
+            "http://127.0.0.1:9999", "http://10.0.0.1:8087",
+            "http://127.0.0.1:8087/api",
+        ):
+            with self.assertRaises(ValueError):
+                pilot.endpoint(value, "/tokenize")
+        self.assertEqual(pilot.endpoint("http://127.0.0.1:8087", "/tokenize"),
+                         "http://127.0.0.1:8087/tokenize")
+        self.assertEqual(pilot.endpoint("http://localhost:8087/", "/tokenize"),
+                         "http://localhost:8087/tokenize")
+
+    def test_dynamic_schema_pool(self):
+        entries = pilot.prepare_requests([row("a", "ga", text="За 10 тысяч и 12 тысяч")])
+        schema = pilot.decision_schema(entries[0])
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(schema["required"], ["kind", "candidate_id", "message"])
+        self.assertEqual(schema["properties"]["kind"]["enum"],
+                         ["offer", "budget", "accepted", "none"])
+        self.assertEqual(schema["properties"]["candidate_id"]["enum"],
+                         ["c0", "c1", "c2", "c3", "c4", "c5", "NONE"])
+        self.assertEqual(schema["properties"]["message"]["enum"], [0, None])
+
+    def test_apply_template_tokenize_completion_payload_and_records(self):
+        calls = []
+
+        def fake(url, payload, timeout=None):
+            calls.append((url, payload))
+            path = urlparse(url).path
+            if path == "/apply-template":
+                return {"prompt": "PROMPT"}
+            if path == "/tokenize":
+                return {"tokens": [1, 2, 3]}
+            if path == "/v1/chat/completions":
+                return {
+                    "choices": [{"message": {"content":
+                                             '{"kind":"offer","candidate_id":"c1","message":0}'}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 5},
+                }
+            raise AssertionError(path)
+
+        entries = pilot.prepare_requests([row("a", "ga", text="За 10 тысяч")])
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(pilot, "_post_json", new=fake):
+                bounded = pilot.tokenize_entries(entries)
+                records = pilot.run_completions(bounded, output=folder)
+            self.assertEqual(bounded[0]["prompt_tokens"], 3)
+            self.assertEqual(bounded[0]["prompt_token_ids"], [1, 2, 3])
+            self.assertTrue(records[0]["valid"])
+            self.assertEqual(records[0]["text"], "10 тысяч")
+            self.assertEqual(records[0]["generated_tokens"], 5)
+            self.assertEqual(records[0]["usage"]["prompt_tokens"], 3)
+            self.assertEqual(Path(folder, "inference.jsonl").read_text(encoding="utf-8").count("\n"), 1)
+        by_path = {urlparse(url).path: payload for url, payload in calls}
+        self.assertEqual(by_path["/apply-template"]["messages"], entries[0]["messages"])
+        self.assertEqual(by_path["/tokenize"],
+                         {"content": "PROMPT", "add_special": True, "parse_special": True})
+        completion = by_path["/v1/chat/completions"]
+        self.assertEqual(completion["model"], "adsb-extractor")
+        self.assertEqual(completion["messages"], entries[0]["messages"])
+        self.assertEqual(completion["temperature"], 0)
+        self.assertEqual(completion["max_tokens"], 96)
+        self.assertEqual(completion["seed"], 2841)
+        self.assertFalse(completion["stream"])
+        self.assertEqual(completion["reasoning_effort"], "none")
+        self.assertEqual(completion["response_format"]["type"], "json_object")
+        self.assertEqual(completion["response_format"]["schema"],
+                         pilot.decision_schema(entries[0]))
+
+    def test_oversize_prompt_skips_completion(self):
+        calls = []
+
+        def fake(url, payload, timeout=None):
+            path = urlparse(url).path
+            calls.append(path)
+            if path == "/apply-template":
+                return {"prompt": "PROMPT"}
+            if path == "/tokenize":
+                return {"tokens": list(range(pilot.MAX_PROMPT_TOKENS + 1))}
+            raise AssertionError(path)
+
+        entries = pilot.prepare_requests([row("a", "ga")])
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(pilot, "_post_json", new=fake):
+                bounded = pilot.tokenize_entries(entries)
+                records = pilot.run_completions(bounded, output=folder)
+        self.assertEqual(bounded[0]["error"], "prompt_too_long")
+        self.assertFalse(records[0]["valid"])
+        self.assertNotIn("/v1/chat/completions", calls)
+
+    def test_transport_error_aborts(self):
+        def failing(url, payload, timeout=None):
+            raise RuntimeError("transport down")
+
+        entries = pilot.prepare_requests([row("a", "ga")])
+        with patch.object(pilot, "_post_json", new=failing):
+            with self.assertRaises(RuntimeError):
+                pilot.tokenize_entries(entries)
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(pilot, "_post_json", new=failing):
+                with self.assertRaises(RuntimeError):
+                    pilot.run_completions(entries, output=folder)
+
+
+if __name__ == "__main__":
+    unittest.main()
