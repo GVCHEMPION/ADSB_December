@@ -47,7 +47,18 @@ MODEL_PIN = {
     "alias": MODEL_ALIAS,
     "license": "Apache-2.0",
 }
+QWEN_MODEL_PIN = {
+    "repo": "ggml-org/Qwen3.5-4B-GGUF",
+    "revision": "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+    "file": "Qwen3.5-4B-Q4_K_M.gguf",
+    "bytes": 3032091584,
+    "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+    "alias": MODEL_ALIAS,
+    "license": "Apache-2.0",
+}
+MODEL_PINS = {"gemma": MODEL_PIN, "qwen": QWEN_MODEL_PIN}
 RUNTIME = {"backend": "llama.cpp-docker", "integration": "ready", "model": MODEL_PIN, "image": IMAGE_PIN}
+DECLARED_SKIPS = ("no_candidates", "candidate_limit", "prompt_too_long")
 
 SOURCE_FILES = (
     "llm_extraction.py", "llm_pilot.py", "test_llm_extraction.py", "test_llm_pilot.py",
@@ -75,6 +86,16 @@ REFERENCE_FILES = (
 )
 OUTPUT_FILES = ("plan.json", "inference.jsonl", "predictions.json", "report.json")
 METADATA_KEYS = ("chat_id", "group", "vertical", "target")
+
+
+def select_model(name):
+    if name not in MODEL_PINS:
+        raise ValueError(f"unknown model: {name}")
+    return MODEL_PINS[name]
+
+
+def plan_runtime(model_pin):
+    return dict(RUNTIME, model=model_pin)
 
 
 def digest(path):
@@ -449,8 +470,10 @@ def collect_llm_records(entries, responses):
             "prompt_tokens": entry.get("prompt_tokens"),
             "prompt_token_ids": entry.get("prompt_token_ids"),
             "raw": None, "usage": None, "generated_tokens": None, "valid": False,
-            "error": entry["error"], "kind": None, "candidate_id": None, "message": None,
-            "text": None,
+            "error": entry["error"], "error_type": (
+                "declared_skip" if entry["error"] in DECLARED_SKIPS else
+                "entry_error" if entry["error"] else None
+            ), "kind": None, "candidate_id": None, "message": None, "text": None,
         }
         if entry["error"] is None:
             response = responses.get(entry["chat_id"])
@@ -465,15 +488,18 @@ def collect_llm_records(entries, responses):
                 record["generated_tokens"] = usage["completion_tokens"]
             if not isinstance(raw, str):
                 record["error"] = "missing_response"
+                record["error_type"] = "missing_response"
             else:
                 try:
                     decision = parse_response(raw)
                 except ResponseError as error:
                     record["error"] = str(error)
+                    record["error_type"] = "json"
                 else:
                     result = validate_decision(decision, entry["dialogue"])
                     if not result["valid"]:
                         record["error"] = result["error"]
+                        record["error_type"] = "binding"
                     else:
                         record["valid"] = True
                         record["kind"] = decision["kind"]
@@ -545,11 +571,13 @@ def coverage(entries, records):
     values = [entry.get("prompt_tokens") for entry in entries if entry.get("prompt_tokens") is not None]
     candidate_counts = [entry["candidate_count"] for entry in entries]
     rows = len(entries)
-    skips = sum(
-        entry["error"] in ("candidate_limit", "prompt_too_long", "no_candidates")
-        for entry in entries
-    )
-    invalid = sum(not record["valid"] for record in records)
+    declared_skips = sum(entry["error"] in DECLARED_SKIPS for entry in entries)
+    attempted = rows - declared_skips
+    generated = sum(record["raw"] is not None for record in records)
+    json_invalid = sum(record.get("error_type") == "json" for record in records)
+    binding_invalid = sum(record.get("error_type") == "binding" for record in records)
+    missing_response = sum(record.get("error_type") == "missing_response" for record in records)
+    invalid = json_invalid + binding_invalid + missing_response
     return {
         "rows": rows,
         "rows_with_candidates": sum(value > 0 for value in candidate_counts),
@@ -559,9 +587,18 @@ def coverage(entries, records):
         "no_candidates": sum(entry["error"] == "no_candidates" for entry in entries),
         "candidate_limit_skips": sum(entry["error"] == "candidate_limit" for entry in entries),
         "prompt_budget_skips": sum(entry["error"] == "prompt_too_long" for entry in entries),
-        "skip_rate": skips / rows if rows else 0.0,
+        "declared_skips": declared_skips,
+        "attempted": attempted,
+        "generated_count": generated,
+        "skip_rate": declared_skips / rows if rows else 0.0,
         "invalid_responses": invalid,
-        "invalid_rate": invalid / rows if rows else 0.0,
+        "invalid_rate": invalid / attempted if attempted else 0.0,
+        "json_syntax_invalid": json_invalid,
+        "json_syntax_invalid_rate": json_invalid / generated if generated else 0.0,
+        "binding_invalid": binding_invalid,
+        "source_invalid_rate": binding_invalid / generated if generated else 0.0,
+        "missing_response": missing_response,
+        "invalid_total": declared_skips + invalid,
         "prompt_tokens_min": min(values) if values else None,
         "prompt_tokens_max": max(values) if values else None,
     }
@@ -681,7 +718,7 @@ def verify_runtime_unchanged(actual):
         raise ValueError("runtime download manifest changed")
 
 
-def load_runtime_manifest(path):
+def load_runtime_manifest(path, model_pin=MODEL_PIN):
     path = Path(path)
     manifest = read_json(path)
     required = (
@@ -694,21 +731,21 @@ def load_runtime_manifest(path):
         raise ValueError(f"runtime manifest is missing fields: {missing}")
     if manifest["image_digest"] != IMAGE_PIN["digest"]:
         raise ValueError("runtime image digest differs from the pinned image")
-    if manifest["model_sha256"] != MODEL_PIN["sha256"]:
+    if manifest["model_sha256"] != model_pin["sha256"]:
         raise ValueError("runtime model checksum differs from the pinned model")
     if not isinstance(manifest["model_path"], str):
         raise ValueError("runtime model path must be a string")
     model_path = Path(manifest["model_path"])
-    if model_path.name != MODEL_PIN["file"]:
+    if model_path.name != model_pin["file"]:
         raise ValueError("runtime model path does not point at the pinned GGUF file")
     if not model_path.is_file():
         raise ValueError("runtime model file is missing")
-    if model_path.stat().st_size != MODEL_PIN["bytes"]:
+    if model_path.stat().st_size != model_pin["bytes"]:
         raise ValueError("runtime model file size differs from the pinned size")
     actual_model_sha256 = digest(model_path)
-    if actual_model_sha256 != MODEL_PIN["sha256"]:
+    if actual_model_sha256 != model_pin["sha256"]:
         raise ValueError("runtime model file checksum differs from the pinned model")
-    if manifest["model_alias"] != MODEL_ALIAS:
+    if manifest["model_alias"] != model_pin["alias"]:
         raise ValueError("runtime model alias differs from the pinned alias")
     if not isinstance(manifest["container_id"], str) or not manifest["container_id"]:
         raise ValueError("runtime container id is missing")
@@ -730,14 +767,14 @@ def load_runtime_manifest(path):
     if not download_path.is_file():
         raise ValueError("runtime download manifest is missing")
     download = read_json(download_path)
-    if download.get("repo") != MODEL_PIN["repo"] or download.get("revision") != MODEL_PIN["revision"]:
+    if download.get("repo") != model_pin["repo"] or download.get("revision") != model_pin["revision"]:
         raise ValueError("runtime download manifest repository or revision differs")
     files = download.get("files")
     if not isinstance(files, list):
         raise ValueError("runtime download manifest has no file list")
     entry = next((item for item in files
-                  if isinstance(item, dict) and item.get("name") == MODEL_PIN["file"]), None)
-    if entry is None or entry.get("sha256") != MODEL_PIN["sha256"] or entry.get("size") != MODEL_PIN["bytes"]:
+                  if isinstance(item, dict) and item.get("name") == model_pin["file"]), None)
+    if entry is None or entry.get("sha256") != model_pin["sha256"] or entry.get("size") != model_pin["bytes"]:
         raise ValueError("runtime download manifest model entry differs")
     manifest["actual"] = {
         "runtime_manifest_path": str(path),
@@ -791,6 +828,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default=str(OUTPUT))
     parser.add_argument("--runtime-manifest", required=True)
+    parser.add_argument("--model", choices=tuple(MODEL_PINS), default="gemma")
     parser.add_argument("--workers", type=int, default=BATCH_SIZE)
     parser.add_argument("--timeout", type=float, default=REQUEST_TIMEOUT)
     args = parser.parse_args(argv)
@@ -801,7 +839,8 @@ def main(argv=None):
     env_key = os.environ.get("ADSB_LLM_API_KEY_FILE")
     if not env_key:
         raise SystemExit("ADSB_LLM_API_KEY_FILE is required")
-    manifest = load_runtime_manifest(args.runtime_manifest)
+    chosen = select_model(args.model)
+    manifest = load_runtime_manifest(args.runtime_manifest, chosen)
     if Path(env_key).resolve() != Path(manifest["api_key_file"]).resolve():
         raise ValueError("environment API key file differs from runtime manifest")
     base_url = manifest["endpoint"]
@@ -833,8 +872,8 @@ def main(argv=None):
     entries = tokenize_entries(entries, base_url, args.workers, args.timeout)
     plan = build_plan(
         plan_sample(entries, route), metrics(sample, baseline), source_hashes(),
-        reference_hashes(), data_hashes(), runtime=RUNTIME, manifest=manifest,
-        provenance=manifest["actual"],
+        reference_hashes(), data_hashes(), runtime=plan_runtime(chosen),
+        manifest=manifest, provenance=manifest["actual"],
     )
     create_plan(output / "plan.json", plan)
     records = run_completions(
