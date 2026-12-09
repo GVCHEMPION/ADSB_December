@@ -1,10 +1,11 @@
 import argparse
 import hashlib
 import json
+import os
 import urllib.error
 import urllib.request
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -77,7 +78,11 @@ METADATA_KEYS = ("chat_id", "group", "vertical", "target")
 
 
 def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    hasher = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def read_json(path):
@@ -145,20 +150,50 @@ def select_sample(rows, per_vertical=SAMPLE_PER_VERTICAL):
     return sample
 
 
+def _metadata(row):
+    missing = [key for key in METADATA_KEYS if key not in row]
+    if missing:
+        raise ValueError(f"metadata is missing fields: {missing}")
+    return {key: row[key] for key in METADATA_KEYS}
+
+
+def _record_index(records, label):
+    index = {}
+    for position, record in enumerate(records):
+        chat_id = record["chat_id"]
+        if chat_id in index:
+            raise ValueError(f"{label} duplicate chat_id: {chat_id}")
+        index[chat_id] = (position, _metadata(record))
+    return index
+
+
 def verify_alignment(rows, fusion_records, encoder_records, round2_records):
-    length = len(rows)
-    if not (len(fusion_records) == len(encoder_records) == len(round2_records) == length):
-        raise ValueError("reference record counts differ from context rows")
-    for index in range(length):
-        row = rows[index]
-        expected = {key: row[key] for key in METADATA_KEYS}
-        for label, records in (
-            ("fusion", fusion_records), ("encoder", encoder_records), ("round2", round2_records)
-        ):
-            actual = {key: records[index][key] for key in METADATA_KEYS}
-            if actual != expected:
-                raise ValueError(f"{label} metadata differs at row {index}")
-    return map_chat_ids(rows)
+    raw = {}
+    for row in rows:
+        chat_id = row["chat_id"]
+        if chat_id in raw:
+            raise ValueError(f"context duplicate chat_id: {chat_id}")
+        raw[chat_id] = _metadata(row)
+    references = {
+        "fusion": _record_index(fusion_records, "fusion"),
+        "encoder": _record_index(encoder_records, "encoder"),
+        "round2": _record_index(round2_records, "round2"),
+    }
+    if not (len(fusion_records) == len(encoder_records) == len(round2_records)):
+        raise ValueError("reference record counts differ")
+    orders = [[record["chat_id"] for record in records]
+              for records in (fusion_records, encoder_records, round2_records)]
+    if not (orders[0] == orders[1] == orders[2]):
+        raise ValueError("reference record order differs")
+    if set(raw) != set(references["fusion"]):
+        raise ValueError("context and reference chat_id sets differ")
+    for chat_id, expected in raw.items():
+        for label, index in references.items():
+            if chat_id not in index:
+                raise ValueError(f"{label} is missing chat_id: {chat_id}")
+            if index[chat_id][1] != expected:
+                raise ValueError(f"{label} metadata differs for chat_id: {chat_id}")
+    return {chat_id: position for position, chat_id in enumerate(orders[0])}
 
 
 def route_flags(rows, sparse, neural):
@@ -199,6 +234,8 @@ def prepare_requests(rows):
             entry["candidate_count"] = len(candidates)
             entry["candidate_ids"] = [f"c{position}" for position in range(len(candidates))]
             entry["message_indices"] = sorted({candidate.message for candidate in candidates})
+            if not candidates:
+                entry["error"] = "no_candidates"
         except CandidateLimitError as error:
             entry["error"] = "candidate_limit"
             entry["detail"] = str(error)
@@ -255,10 +292,25 @@ def endpoint(base_url, path):
     return base_url.rstrip("/") + path
 
 
+def _authorization():
+    path = os.environ.get("ADSB_LLM_API_KEY_FILE")
+    if not path:
+        raise RuntimeError("ADSB_LLM_API_KEY_FILE is not set")
+    try:
+        value = Path(path).read_text(encoding="utf-8").strip()
+    except OSError as error:
+        raise RuntimeError("API key file cannot be read") from error
+    if not value:
+        raise RuntimeError("API key file is empty")
+    return f"Bearer {value}"
+
+
 def _post_json(url, payload, timeout=REQUEST_TIMEOUT):
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"}, method="POST"
+        url, data=body,
+        headers={"Content-Type": "application/json", "Authorization": _authorization()},
+        method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -269,6 +321,32 @@ def _post_json(url, payload, timeout=REQUEST_TIMEOUT):
         return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise RuntimeError(f"llama.cpp returned invalid JSON for {url}") from error
+
+
+def _get_json(url, timeout=REQUEST_TIMEOUT):
+    request = urllib.request.Request(
+        url, headers={"Authorization": _authorization()}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise RuntimeError(f"llama.cpp transport failed for {url}") from error
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"llama.cpp returned invalid JSON for {url}") from error
+
+
+def verify_model_alias(base_url=BASE_URL, alias=MODEL_ALIAS, timeout=REQUEST_TIMEOUT):
+    data = _get_json(endpoint(base_url, "/v1/models"), timeout)
+    models = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(models, list):
+        raise RuntimeError("llama.cpp model list is missing")
+    identifiers = [item.get("id") for item in models if isinstance(item, dict)]
+    if alias not in identifiers:
+        raise RuntimeError("llama.cpp model alias is not loaded")
+    return identifiers
 
 
 def apply_template(messages, base_url=BASE_URL, timeout=REQUEST_TIMEOUT):
@@ -315,6 +393,34 @@ def chat_completion(messages, schema, alias=MODEL_ALIAS, base_url=BASE_URL, time
     return {"content": content, "usage": usage}
 
 
+def _run_window(entries, worker, on_result, workers):
+    if workers < 1:
+        raise ValueError("worker count must be positive")
+    iterator = iter(entries)
+    inflight = {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        def fill():
+            while len(inflight) < workers:
+                try:
+                    entry = next(iterator)
+                except StopIteration:
+                    return
+                inflight[executor.submit(worker, entry)] = entry
+
+        fill()
+        try:
+            while inflight:
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    entry = inflight.pop(future)
+                    on_result(entry, future.result())
+                    fill()
+        except Exception:
+            for pending in inflight:
+                pending.cancel()
+            raise
+
+
 def tokenize_entries(entries, base_url=BASE_URL, workers=BATCH_SIZE, timeout=REQUEST_TIMEOUT):
     def worker(entry):
         prompt = apply_template(entry["messages"], base_url, timeout)
@@ -322,11 +428,11 @@ def tokenize_entries(entries, base_url=BASE_URL, workers=BATCH_SIZE, timeout=REQ
 
     pending = [entry for entry in entries if entry["error"] is None]
     results = {}
-    if pending:
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(worker, entry): entry for entry in pending}
-            for future in as_completed(futures):
-                results[futures[future]["chat_id"]] = future.result()
+
+    def on_result(entry, tokens):
+        results[entry["chat_id"]] = tokens
+
+    _run_window(pending, worker, on_result, workers)
     counts = {chat_id: len(tokens) for chat_id, tokens in results.items()}
     bounded = apply_token_budget(entries, counts)
     for entry in bounded:
@@ -394,17 +500,17 @@ def run_completions(
             stream.flush()
             records.append(record)
 
-        pending = {}
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            for entry in entries:
-                if entry["error"] is not None:
-                    save(collect_llm_records([entry], {})[0])
-                else:
-                    pending[executor.submit(worker, entry)] = entry
-            for future in as_completed(pending):
-                entry = pending[future]
-                response = {entry["chat_id"]: future.result()}
-                save(collect_llm_records([entry], response)[0])
+        pending = []
+        for entry in entries:
+            if entry["error"] is not None:
+                save(collect_llm_records([entry], {})[0])
+            else:
+                pending.append(entry)
+
+        def on_result(entry, result):
+            save(collect_llm_records([entry], {entry["chat_id"]: result})[0])
+
+        _run_window(pending, worker, on_result, workers)
     records.sort(key=lambda record: record["index"])
     return records
 
@@ -439,7 +545,10 @@ def coverage(entries, records):
     values = [entry.get("prompt_tokens") for entry in entries if entry.get("prompt_tokens") is not None]
     candidate_counts = [entry["candidate_count"] for entry in entries]
     rows = len(entries)
-    skips = sum(entry["error"] in ("candidate_limit", "prompt_too_long") for entry in entries)
+    skips = sum(
+        entry["error"] in ("candidate_limit", "prompt_too_long", "no_candidates")
+        for entry in entries
+    )
     invalid = sum(not record["valid"] for record in records)
     return {
         "rows": rows,
@@ -447,6 +556,7 @@ def coverage(entries, records):
         "candidates": sum(candidate_counts),
         "max_candidates": max(candidate_counts) if candidate_counts else 0,
         "candidate_limit": CANDIDATE_LIMIT,
+        "no_candidates": sum(entry["error"] == "no_candidates" for entry in entries),
         "candidate_limit_skips": sum(entry["error"] == "candidate_limit" for entry in entries),
         "prompt_budget_skips": sum(entry["error"] == "prompt_too_long" for entry in entries),
         "skip_rate": skips / rows if rows else 0.0,
@@ -519,11 +629,15 @@ def plan_sample(entries, route):
     }
 
 
-def build_plan(sample_plan, baseline_metrics, source, references, data, runtime=None, manifest=None):
+def build_plan(
+    sample_plan, baseline_metrics, source, references, data,
+    runtime=None, manifest=None, provenance=None,
+):
     return {
         "version": PROMPT_VERSION,
         "runtime": dict(runtime or RUNTIME),
         "runtime_manifest": manifest,
+        "runtime_provenance": provenance,
         "sample": sample_plan,
         "baseline": {"source": "artifacts/fusion/outer_predictions.json probability_all",
                      "metrics": baseline_metrics},
@@ -553,11 +667,27 @@ def create_plan(path, plan):
         json.dump(plan, stream, ensure_ascii=False, indent=2)
 
 
+def verify_runtime_unchanged(actual):
+    manifest_path = Path(actual["runtime_manifest_path"])
+    if digest(manifest_path) != actual["runtime_manifest_sha256"]:
+        raise ValueError("runtime manifest changed")
+    model_path = Path(actual["model_path"])
+    if not model_path.is_file() or model_path.stat().st_size != actual["model_bytes"]:
+        raise ValueError("runtime model file changed")
+    if digest(model_path) != actual["model_sha256"]:
+        raise ValueError("runtime model checksum changed")
+    download_path = Path(actual["download_manifest_path"])
+    if digest(download_path) != actual["download_manifest_sha256"]:
+        raise ValueError("runtime download manifest changed")
+
+
 def load_runtime_manifest(path):
+    path = Path(path)
     manifest = read_json(path)
     required = (
         "image_digest", "container_id", "model_path", "model_sha256", "endpoint",
-        "model_alias", "ctx_size", "parallel", "reasoning",
+        "model_alias", "ctx_size", "parallel", "reasoning", "download_manifest_path",
+        "api_key_file",
     )
     missing = [key for key in required if key not in manifest]
     if missing:
@@ -566,8 +696,18 @@ def load_runtime_manifest(path):
         raise ValueError("runtime image digest differs from the pinned image")
     if manifest["model_sha256"] != MODEL_PIN["sha256"]:
         raise ValueError("runtime model checksum differs from the pinned model")
-    if not isinstance(manifest["model_path"], str) or Path(manifest["model_path"]).name != MODEL_PIN["file"]:
+    if not isinstance(manifest["model_path"], str):
+        raise ValueError("runtime model path must be a string")
+    model_path = Path(manifest["model_path"])
+    if model_path.name != MODEL_PIN["file"]:
         raise ValueError("runtime model path does not point at the pinned GGUF file")
+    if not model_path.is_file():
+        raise ValueError("runtime model file is missing")
+    if model_path.stat().st_size != MODEL_PIN["bytes"]:
+        raise ValueError("runtime model file size differs from the pinned size")
+    actual_model_sha256 = digest(model_path)
+    if actual_model_sha256 != MODEL_PIN["sha256"]:
+        raise ValueError("runtime model file checksum differs from the pinned model")
     if manifest["model_alias"] != MODEL_ALIAS:
         raise ValueError("runtime model alias differs from the pinned alias")
     if not isinstance(manifest["container_id"], str) or not manifest["container_id"]:
@@ -578,7 +718,36 @@ def load_runtime_manifest(path):
         raise ValueError("runtime context does not provide an 8192 token slot")
     if manifest["reasoning"] not in ("off", False, "none"):
         raise ValueError("runtime reasoning must be off")
+    if not isinstance(manifest["api_key_file"], str):
+        raise ValueError("runtime api key file must be a string")
+    key_path = Path(manifest["api_key_file"])
+    if not key_path.is_file() or key_path.stat().st_size == 0:
+        raise ValueError("runtime api key file is missing or empty")
     endpoint(manifest["endpoint"], "/tokenize")
+    if not isinstance(manifest["download_manifest_path"], str):
+        raise ValueError("runtime download manifest path must be a string")
+    download_path = Path(manifest["download_manifest_path"])
+    if not download_path.is_file():
+        raise ValueError("runtime download manifest is missing")
+    download = read_json(download_path)
+    if download.get("repo") != MODEL_PIN["repo"] or download.get("revision") != MODEL_PIN["revision"]:
+        raise ValueError("runtime download manifest repository or revision differs")
+    files = download.get("files")
+    if not isinstance(files, list):
+        raise ValueError("runtime download manifest has no file list")
+    entry = next((item for item in files
+                  if isinstance(item, dict) and item.get("name") == MODEL_PIN["file"]), None)
+    if entry is None or entry.get("sha256") != MODEL_PIN["sha256"] or entry.get("size") != MODEL_PIN["bytes"]:
+        raise ValueError("runtime download manifest model entry differs")
+    manifest["actual"] = {
+        "runtime_manifest_path": str(path),
+        "runtime_manifest_sha256": digest(path),
+        "model_path": str(model_path),
+        "model_bytes": model_path.stat().st_size,
+        "model_sha256": actual_model_sha256,
+        "download_manifest_path": str(download_path),
+        "download_manifest_sha256": digest(download_path),
+    }
     return manifest
 
 
@@ -629,9 +798,15 @@ def main(argv=None):
         parser.error("--workers must be positive")
     output = Path(args.output)
     guard_output(output)
+    env_key = os.environ.get("ADSB_LLM_API_KEY_FILE")
+    if not env_key:
+        raise SystemExit("ADSB_LLM_API_KEY_FILE is required")
     manifest = load_runtime_manifest(args.runtime_manifest)
+    if Path(env_key).resolve() != Path(manifest["api_key_file"]).resolve():
+        raise ValueError("environment API key file differs from runtime manifest")
     base_url = manifest["endpoint"]
     alias = manifest["model_alias"]
+    verify_model_alias(base_url, alias, args.timeout)
     from boosting_trial import historical_reproduction, load_context
     context = load_context()
     historical = historical_reproduction(context)
@@ -659,11 +834,13 @@ def main(argv=None):
     plan = build_plan(
         plan_sample(entries, route), metrics(sample, baseline), source_hashes(),
         reference_hashes(), data_hashes(), runtime=RUNTIME, manifest=manifest,
+        provenance=manifest["actual"],
     )
     create_plan(output / "plan.json", plan)
     records = run_completions(
         entries, output, alias, base_url, args.workers, args.timeout
     )
+    verify_runtime_unchanged(manifest["actual"])
     if source_hashes() != plan["source_sha256"]:
         raise ValueError("source changed during pilot inference")
     if reference_hashes() != plan["reference_sha256"]:

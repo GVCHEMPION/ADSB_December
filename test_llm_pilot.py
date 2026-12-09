@@ -1,6 +1,8 @@
 import copy
+import hashlib
 import io
 import json
+import os
 import tempfile
 from contextlib import redirect_stderr
 import unittest
@@ -66,25 +68,38 @@ class SelectionTests(unittest.TestCase):
 
 class AlignmentTests(unittest.TestCase):
     def setUp(self):
-        self.rows = [
-            row("a", "ga", "Goods", "10"), row("b", "gb", "Services", "NONE"),
+        self.raw = [
+            row("b", "gb", "Services", "NONE"), row("a", "ga", "Goods", "10"),
         ]
+        self.oof = records([self.raw[1], self.raw[0]])
 
-    def test_alignment_returns_chat_index(self):
-        mapping = pilot.verify_alignment(
-            self.rows, records(self.rows), records(self.rows), records(self.rows)
-        )
+    def test_raw_order_can_differ_and_mapping_uses_oof_order(self):
+        mapping = pilot.verify_alignment(self.raw, self.oof, self.oof, self.oof)
         self.assertEqual(mapping, {"a": 0, "b": 1})
+        baseline = ["base-a", "base-b"]
+        indexes = [mapping[item["chat_id"]] for item in self.raw]
+        self.assertEqual([baseline[index] for index in indexes], ["base-b", "base-a"])
+
+    def test_reference_order_must_be_shared(self):
+        encoder = records([self.raw[0], self.raw[1]])
+        with self.assertRaises(ValueError):
+            pilot.verify_alignment(self.raw, self.oof, encoder, self.oof)
 
     def test_metadata_mismatch_fails_before_inference(self):
-        bad = records(self.rows)
+        bad = records(self.raw)
         bad[1]["target"] = "10"
         with self.assertRaises(ValueError):
-            pilot.verify_alignment(self.rows, records(self.rows), bad, records(self.rows))
+            pilot.verify_alignment(self.raw, self.oof, bad, self.oof)
 
-    def test_duplicate_chat_id_rejected(self):
+    def test_duplicate_or_missing_chat_id_rejected(self):
+        duplicate = records(self.raw) + records(self.raw[:1])
         with self.assertRaises(ValueError):
-            pilot.map_chat_ids([row("a", "g1"), row("a", "g2")])
+            pilot.verify_alignment(self.raw, duplicate, duplicate, duplicate)
+        missing = records(self.raw)[:1]
+        with self.assertRaises(ValueError):
+            pilot.verify_alignment(self.raw, missing, missing, missing)
+        with self.assertRaises(ValueError):
+            pilot.verify_alignment(self.raw + self.raw[:1], self.oof, self.oof, self.oof)
 
 
 class RoutingTests(unittest.TestCase):
@@ -162,18 +177,23 @@ class RequestTests(unittest.TestCase):
         self.assertTrue(collected[1]["valid"])
         self.assertEqual(collected[1]["text"], "NONE")
 
-    def test_no_candidate_dialogue_stays_none(self):
+    def test_no_candidate_dialogue_is_declared_skip(self):
         rows = [row("a", "ga", text="Сколько стоит?")]
         entries = pilot.prepare_requests(rows)
         self.assertEqual(entries[0]["candidate_count"], 0)
+        self.assertEqual(entries[0]["error"], "no_candidates")
         self.assertEqual(pilot.decision_schema(entries[0])["properties"]["candidate_id"]["enum"],
                          ["NONE"])
         bounded = pilot.apply_token_budget(entries, {"a": 10})
+        self.assertEqual(bounded[0]["error"], "no_candidates")
         collected = pilot.collect_llm_records(
             bounded, {"a": '{"kind":"none","candidate_id":"NONE","message":null}'}
         )
-        self.assertTrue(collected[0]["valid"])
-        self.assertEqual(collected[0]["text"], "NONE")
+        self.assertFalse(collected[0]["valid"])
+        self.assertEqual(collected[0]["error"], "no_candidates")
+        coverage = pilot.coverage(bounded, collected)
+        self.assertEqual(coverage["no_candidates"], 1)
+        self.assertEqual(coverage["skip_rate"], 1.0)
 
     def test_invalid_or_missing_response_falls_back_to_baseline(self):
         rows = [row("a", "ga"), row("b", "gb")]
@@ -225,27 +245,93 @@ class PlanTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 pilot.main([])
 
-    def test_runtime_manifest_must_match_pins_and_local_endpoint(self):
-        manifest = {
-            "image_digest": pilot.IMAGE_PIN["digest"], "container_id": "abc",
-            "model_path": f"models/{pilot.MODEL_PIN['file']}",
-            "model_sha256": pilot.MODEL_PIN["sha256"],
-            "endpoint": "http://127.0.0.1:8087", "model_alias": "adsb-extractor",
-            "ctx_size": 32768, "parallel": 4, "reasoning": "off",
+    def test_runtime_manifest_checks_actual_gguf_and_download_manifest(self):
+        data = b"tiny-gguf"
+        sha = hashlib.sha256(data).hexdigest()
+        tiny = {
+            "repo": "test/repo", "revision": "rev", "file": "tiny.gguf",
+            "bytes": len(data), "sha256": sha, "alias": "adsb-extractor",
+            "license": "test",
         }
+        image = {"digest": "sha256:" + "1" * 64, "revision": "rev"}
         with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder, "tiny.gguf")
+            model.write_bytes(data)
+            download = Path(folder, "download_manifest.json")
+            download.write_text(json.dumps({
+                "repo": tiny["repo"], "revision": tiny["revision"],
+                "files": [{"name": tiny["file"], "size": len(data), "sha256": sha}],
+            }), encoding="utf-8")
+            key = Path(folder, "server_api_key.txt")
+            key.write_text("test-key", encoding="utf-8")
+            manifest = {
+                "image_digest": image["digest"], "container_id": "abc",
+                "model_path": str(model), "model_sha256": sha,
+                "endpoint": "http://127.0.0.1:8087", "model_alias": "adsb-extractor",
+                "ctx_size": 32768, "parallel": 4, "reasoning": "off",
+                "download_manifest_path": str(download), "api_key_file": str(key),
+            }
             path = Path(folder, "runtime_manifest.json")
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            self.assertEqual(pilot.load_runtime_manifest(path), manifest)
-            for key, value in (
-                ("endpoint", "http://example.com:8087"),
-                ("model_sha256", "0" * 64),
-                ("ctx_size", 16384),
-                ("reasoning", "on"),
-            ):
-                broken = dict(manifest)
-                broken[key] = value
-                path.write_text(json.dumps(broken), encoding="utf-8")
+            with patch.dict(pilot.MODEL_PIN, tiny, clear=True), \
+                    patch.dict(pilot.IMAGE_PIN, image, clear=True):
+                loaded = pilot.load_runtime_manifest(path)
+                actual = loaded["actual"]
+                self.assertEqual(actual["model_sha256"], sha)
+                self.assertEqual(actual["model_bytes"], len(data))
+                self.assertIn("runtime_manifest_sha256", actual)
+                self.assertIn("download_manifest_sha256", actual)
+                pilot.verify_runtime_unchanged(actual)
+                model.write_bytes(b"tiny-gguF")
+                with self.assertRaises(ValueError):
+                    pilot.verify_runtime_unchanged(actual)
+
+    def test_runtime_manifest_rejects_recorded_or_manifest_mismatch(self):
+        data = b"tiny-gguf"
+        sha = hashlib.sha256(data).hexdigest()
+        tiny = {
+            "repo": "test/repo", "revision": "rev", "file": "tiny.gguf",
+            "bytes": len(data), "sha256": sha, "alias": "adsb-extractor",
+            "license": "test",
+        }
+        image = {"digest": "sha256:" + "1" * 64, "revision": "rev"}
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder, "tiny.gguf")
+            model.write_bytes(data)
+            download = Path(folder, "download_manifest.json")
+            download.write_text(json.dumps({
+                "repo": tiny["repo"], "revision": tiny["revision"],
+                "files": [{"name": tiny["file"], "size": len(data), "sha256": sha}],
+            }), encoding="utf-8")
+            key = Path(folder, "server_api_key.txt")
+            key.write_text("test-key", encoding="utf-8")
+            manifest = {
+                "image_digest": image["digest"], "container_id": "abc",
+                "model_path": str(model), "model_sha256": sha,
+                "endpoint": "http://127.0.0.1:8087", "model_alias": "adsb-extractor",
+                "ctx_size": 32768, "parallel": 4, "reasoning": "off",
+                "download_manifest_path": str(download), "api_key_file": str(key),
+            }
+            path = Path(folder, "runtime_manifest.json")
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            with patch.dict(pilot.MODEL_PIN, tiny, clear=True), \
+                    patch.dict(pilot.IMAGE_PIN, image, clear=True):
+                for key, value in (
+                    ("endpoint", "http://example.com:8087"),
+                    ("model_sha256", "0" * 64),
+                    ("ctx_size", 16384),
+                    ("reasoning", "on"),
+                ):
+                    broken = dict(manifest)
+                    broken[key] = value
+                    path.write_text(json.dumps(broken), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        pilot.load_runtime_manifest(path)
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                download.write_text(json.dumps({
+                    "repo": "other/repo", "revision": tiny["revision"],
+                    "files": [{"name": tiny["file"], "size": len(data), "sha256": sha}],
+                }), encoding="utf-8")
                 with self.assertRaises(ValueError):
                     pilot.load_runtime_manifest(path)
 
@@ -354,6 +440,87 @@ class RuntimeTests(unittest.TestCase):
             with patch.object(pilot, "_post_json", new=failing):
                 with self.assertRaises(RuntimeError):
                     pilot.run_completions(entries, output=folder)
+
+    def test_transport_error_stops_queue_at_window(self):
+        entries = pilot.prepare_requests([
+            row(f"row-{index}", f"group-{index}") for index in range(20)
+        ])
+        token_calls = []
+
+        def failing(url, payload, timeout=None):
+            token_calls.append(url)
+            raise RuntimeError("transport down")
+
+        with patch.object(pilot, "_post_json", new=failing):
+            with self.assertRaises(RuntimeError):
+                pilot.tokenize_entries(entries, workers=4)
+        self.assertLessEqual(len(token_calls), 4)
+
+        completion_calls = []
+
+        def failing_completion(*args, **kwargs):
+            completion_calls.append(1)
+            raise RuntimeError("transport down")
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(pilot, "chat_completion", new=failing_completion):
+                with self.assertRaises(RuntimeError):
+                    pilot.run_completions(entries, output=folder, workers=4)
+        self.assertLessEqual(len(completion_calls), 4)
+
+    def test_model_alias_handshake(self):
+        seen = []
+
+        def fake(url, timeout=None):
+            seen.append(url)
+            return {"data": [{"id": "adsb-extractor"}]}
+
+        with patch.object(pilot, "_get_json", new=fake):
+            self.assertEqual(pilot.verify_model_alias(), ["adsb-extractor"])
+        self.assertEqual(seen, ["http://127.0.0.1:8087/v1/models"])
+        with patch.object(pilot, "_get_json", new=lambda url, timeout=None: {"data": []}):
+            with self.assertRaises(RuntimeError):
+                pilot.verify_model_alias()
+
+    def test_all_http_requests_use_bearer_key_from_env_file(self):
+        captured = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_urlopen(request, timeout=None):
+            captured.append(dict(request.headers))
+            return Response()
+
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder, "server_api_key.txt")
+            key.write_text("secret-key", encoding="utf-8")
+            with patch.dict(os.environ, {"ADSB_LLM_API_KEY_FILE": str(key)}):
+                with patch.object(pilot.urllib.request, "urlopen", new=fake_urlopen):
+                    pilot._post_json("http://127.0.0.1:8087/tokenize", {"x": 1})
+                    pilot._get_json("http://127.0.0.1:8087/v1/models")
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[0]["Authorization"], "Bearer secret-key")
+        self.assertEqual(captured[1]["Authorization"], "Bearer secret-key")
+        self.assertNotIn("secret-key", json.dumps(captured[0]).replace("Bearer secret-key", ""))
+
+    def test_missing_or_empty_key_file_aborts_before_http(self):
+        with patch.dict(os.environ, {"ADSB_LLM_API_KEY_FILE": ""}):
+            with self.assertRaises(RuntimeError):
+                pilot._post_json("http://127.0.0.1:8087/tokenize", {"x": 1})
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder, "empty.txt")
+            key.write_text("", encoding="utf-8")
+            with patch.dict(os.environ, {"ADSB_LLM_API_KEY_FILE": str(key)}):
+                with self.assertRaises(RuntimeError):
+                    pilot._post_json("http://127.0.0.1:8087/tokenize", {"x": 1})
 
 
 if __name__ == "__main__":
