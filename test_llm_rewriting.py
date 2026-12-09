@@ -8,10 +8,11 @@ from unittest.mock import patch
 
 from candidates import extract_candidates
 from llm_rewriting import (
-    AnnotationError, LLMRewriteTokenized, build_messages, build_plan, build_report,
-    check_generation_state, completion_record, decision_schema, load_annotations,
-    prepare_entries, prepare_output, run_annotations, source_sha256, tokenize_entries,
-    validate_items,
+    AnnotationError, GENERATION_SOURCES, INSTRUCTION, LLMRewriteTokenized,
+    _completion, build_messages, build_plan, build_report, check_generation_state,
+    completion_record, decision_schema, load_annotations, prepare_entries,
+    prepare_output, run_annotations, source_sha256, tokenize_entries, validate_items,
+    validate_workers,
 )
 from test_timeline import FakeTokenizer, message, row
 
@@ -76,6 +77,17 @@ def generation(folder, rows, tags=None, record_hook=None):
     return entries, records
 
 
+def refresh_hashes(folder):
+    folder = Path(folder)
+    plan_path = folder / "gen_plan.json"
+    annotations_path = folder / "annotations.jsonl"
+    report_path = folder / "generation_report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["plan_sha256"] = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+    report["annotations_sha256"] = hashlib.sha256(annotations_path.read_bytes()).hexdigest()
+    report_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+
+
 class PromptTests(unittest.TestCase):
     def test_source_hash_and_prompt_ignore_target(self):
         first = row("a", [message(False, "Бюджет 50000, готов за 45000")])
@@ -88,6 +100,18 @@ class PromptTests(unittest.TestCase):
         self.assertIn("candidate_id", prompt)
         self.assertIn("недоверенные данные", prompt)
 
+    def test_generation_sources_bind_helpers_and_own_tests(self):
+        expected = {
+            "encoder.py", "semantic_features.py", "boosting_trial.py", "fusion_trial.py",
+            "test_llm_rewriting.py", "test_llm_rewriting_trial.py",
+        }
+        self.assertTrue(expected.issubset(set(GENERATION_SOURCES)))
+
+    def test_instruction_avoids_russian_contrast_and_keeps_semantics(self):
+        self.assertNotIn(" а не ", INSTRUCTION)
+        self.assertIn("Итоговую цену не выбирай", INSTRUCTION)
+        self.assertIn("контекстные гипотезы о значении суммы", INSTRUCTION)
+
     def test_schema_has_exact_candidate_enum_and_no_extra_fields(self):
         candidates = extract_candidates(
             [message(False, "Бюджет 50000, готов за 45000")])
@@ -97,6 +121,9 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(items["maxItems"], len(candidates))
         self.assertEqual(items["items"]["properties"]["candidate_id"]["enum"],
                          ["c0", "c1"])
+        tags = items["items"]["properties"]["tags"]
+        self.assertEqual(tags["maxItems"], 11)
+        self.assertNotIn("uniqueItems", tags)
         self.assertFalse(items["items"]["additionalProperties"])
         self.assertFalse(schema["additionalProperties"])
 
@@ -146,6 +173,58 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(entries[0]["error"], "prompt_too_long")
 
 
+class WorkerTests(unittest.TestCase):
+    def test_workers_are_integer_bounded_by_protocol_and_manifest(self):
+        self.assertEqual(validate_workers(None, {"parallel": 4}), 4)
+        self.assertEqual(validate_workers(4, {"parallel": 4}), 4)
+        self.assertEqual(validate_workers(None, {"parallel": 1}), 1)
+        for value in (True, False, 0, -1, 5, "4", 4.0):
+            with self.assertRaises(ValueError):
+                validate_workers(value, {"parallel": 4})
+        with self.assertRaises(ValueError):
+            validate_workers(4, {"parallel": 2})
+        with self.assertRaises(ValueError):
+            validate_workers(None, {"parallel": 0})
+        with self.assertRaises(ValueError):
+            validate_workers(None, {"parallel": True})
+
+
+class CompletionErrorTests(unittest.TestCase):
+    def setUp(self):
+        self.entry = prepare_entries(
+            [row("a", [message(False, "Бюджет 50000")])])[0]
+
+    def test_runtime_error_keeps_safe_diagnostics_without_secret_text(self):
+        class FakeHTTPError(Exception):
+            code = 401
+
+        def fail(*args, **kwargs):
+            try:
+                raise FakeHTTPError("SECRET BODY")
+            except FakeHTTPError as cause:
+                raise RuntimeError("SECRET TRANSPORT") from cause
+
+        with patch("llm_ablation.chat_completion", new=fail):
+            result = _completion(self.entry, "alias", "http://127.0.0.1:8087", 5)
+        self.assertEqual(result["error"], "request_error")
+        self.assertEqual(result["error_class"], "RuntimeError")
+        self.assertEqual(result["cause_class"], "FakeHTTPError")
+        self.assertEqual(result["http_status"], 401)
+        record = completion_record(self.entry, result)
+        blob = json.dumps(record, ensure_ascii=False)
+        self.assertNotIn("SECRET", blob)
+        self.assertEqual(record["http_status"], 401)
+        self.assertEqual(record["status"], "skip")
+
+    def test_unexpected_programmer_error_propagates(self):
+        def fail(*args, **kwargs):
+            raise ValueError("programmer fault")
+
+        with patch("llm_ablation.chat_completion", new=fail):
+            with self.assertRaises(ValueError):
+                _completion(self.entry, "alias", "http://127.0.0.1:8087", 5)
+
+
 class ValidationTests(unittest.TestCase):
     def setUp(self):
         self.rows = [row("a", [message(False, "Бюджет 50000, готов за 45000")])]
@@ -189,6 +268,13 @@ class ValidationTests(unittest.TestCase):
         raw["items"][0]["extra"] = 1
         with self.assertRaises(AnnotationError):
             validate_items(json.dumps(raw), self.rows[0], self.candidates)
+
+    def test_duplicate_tags_are_rejected_by_client_validator(self):
+        raw = json.loads(raw_for(self.rows[0]))
+        raw["items"][0]["tags"] = ["budget", "budget"]
+        with self.assertRaises(AnnotationError) as duplicate:
+            validate_items(json.dumps(raw), self.rows[0], self.candidates)
+        self.assertEqual(duplicate.exception.reason, "schema")
 
     def test_completion_keeps_reasoning_out_of_record(self):
         record = completion_record(
@@ -327,6 +413,46 @@ class LoadAnnotationsTests(unittest.TestCase):
         report = json.loads(report_path.read_text(encoding="utf-8"))
         report["plan_sha256"] = "0" * 64
         report_path.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_annotations(self.folder.name, self.rows)
+
+    def test_successful_truncated_annotation_is_rejected(self):
+        path = Path(self.folder.name) / "annotations.jsonl"
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        for record in records:
+            if record["status"] == "ok":
+                record["finish_reason"] = "length"
+                break
+        with open(path, "w", encoding="utf-8") as stream:
+            for record in records:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        refresh_hashes(self.folder.name)
+        with self.assertRaises(ValueError):
+            load_annotations(self.folder.name, self.rows)
+
+    def test_successful_prompt_over_budget_is_rejected(self):
+        path = Path(self.folder.name) / "annotations.jsonl"
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        for record in records:
+            if record["status"] == "ok":
+                record["prompt_tokens"] = 6145
+                break
+        with open(path, "w", encoding="utf-8") as stream:
+            for record in records:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        refresh_hashes(self.folder.name)
+        with self.assertRaises(ValueError):
+            load_annotations(self.folder.name, self.rows)
+
+    def test_plan_missing_integer_count_is_rejected(self):
+        plan_path = Path(self.folder.name) / "gen_plan.json"
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        for plan_row in plan["rows"]:
+            if plan_row["status"] == "pending":
+                plan_row["candidate_count"] = None
+                break
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        refresh_hashes(self.folder.name)
         with self.assertRaises(ValueError):
             load_annotations(self.folder.name, self.rows)
 

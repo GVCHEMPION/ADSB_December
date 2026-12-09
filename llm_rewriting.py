@@ -26,7 +26,8 @@ OUTPUT_FILES = ("gen_plan.json", "annotations.jsonl", "generation_report.json")
 GENERATION_SOURCES = (
     "llm_rewriting.py", "rewriting.py", "candidates.py", "llm_extraction.py",
     "llm_ablation.py", "llm_pilot.py", "fewshot.py", "baseline.py", "round2.py",
-    "requirements-encoder.txt",
+    "encoder.py", "semantic_features.py", "boosting_trial.py", "fusion_trial.py",
+    "test_llm_rewriting.py", "test_llm_rewriting_trial.py", "requirements-encoder.txt",
 )
 SKIP_REASONS = (
     "no_candidates", "candidate_limit", "prompt_too_long", "request_error",
@@ -38,6 +39,7 @@ RECORD_FIELDS = {
     "source_sha256", "prompt_sha256", "prompt_tokens", "status", "skip_reason",
     "raw", "items", "usage", "finish_reason", "generated_tokens", "content_sha256",
     "reasoning_char_count", "reasoning_sha256",
+    "error_class", "cause_class", "http_status",
 }
 LABEL_TEXT = (
     "budget — личный потолок покупателя; bid — фактическое предложение покупателя; "
@@ -53,7 +55,7 @@ INSTRUCTION = (
     "Ты размечаешь семантические признаки каждого кандидата-числа в полном диалоге объявления. "
     "Кандидаты уже извлечены из сообщений покупателя. Покупатель — сообщения с ролью buyer, "
     "продавец — seller. Для каждого кандидата определи все подходящие смысловые теги. "
-    "Это контекстные гипотезы о значении суммы, а не выбор итоговой цены. "
+    "Это контекстные гипотезы о значении суммы. Итоговую цену не выбирай. "
     f"Допустимые теги: {', '.join(name for name, _ in CUE_LABELS)}. "
     f"Значения: {LABEL_TEXT}. "
     "Если контекст не позволяет уверенно определить семантику, верни пустой список tags. "
@@ -154,7 +156,7 @@ def decision_schema(candidates):
             "tags": {
                 "type": "array",
                 "items": {"type": "string", "enum": [name for name, _ in CUE_LABELS]},
-                "uniqueItems": True,
+                "maxItems": len(CUE_LABELS),
             },
         },
         "required": ["candidate_id", "message", "start", "end", "tags"],
@@ -371,8 +373,17 @@ def _completion(entry, alias, base_url, timeout):
             entry["messages"], entry["schema"], CONDITION,
             alias=alias, base_url=base_url, timeout=timeout,
         )
-    except Exception:
-        return {"error": "request_error"}
+    except RuntimeError as error:
+        cause = error.__cause__
+        status = getattr(cause, "code", None) if cause is not None else None
+        if type(status) is not int:
+            status = None
+        return {
+            "error": "request_error",
+            "error_class": type(error).__name__,
+            "cause_class": type(cause).__name__ if cause is not None else None,
+            "http_status": status,
+        }
 
 
 def _base_record(entry):
@@ -386,6 +397,7 @@ def _base_record(entry):
         "raw": None, "items": None, "usage": None, "finish_reason": None,
         "generated_tokens": None, "content_sha256": None,
         "reasoning_char_count": 0, "reasoning_sha256": None,
+        "error_class": None, "cause_class": None, "http_status": None,
     }
 
 
@@ -402,6 +414,9 @@ def completion_record(entry, response):
     record = _base_record(entry)
     if "error" in response:
         record["skip_reason"] = response["error"]
+        record["error_class"] = response.get("error_class")
+        record["cause_class"] = response.get("cause_class")
+        record["http_status"] = response.get("http_status")
         return record
     record["usage"] = response.get("usage")
     record["finish_reason"] = response.get("finish_reason")
@@ -473,17 +488,27 @@ def build_report(records):
     }
 
 
+def validate_workers(workers, manifest):
+    parallel = manifest.get("parallel") if isinstance(manifest, dict) else None
+    if type(parallel) is not int or parallel < 1:
+        raise ValueError("runtime parallel must be a positive integer")
+    limit = min(llm_ablation.CONCURRENCY, parallel)
+    if workers is None:
+        return limit
+    if type(workers) is not int or not 1 <= workers <= limit:
+        raise ValueError(f"workers must be an integer between 1 and {limit}")
+    return workers
+
+
 def generate(output=OUTPUT, runtime_manifest=None, workers=None, timeout=120):
     output = Path(output)
-    workers = llm_ablation.CONCURRENCY if workers is None else workers
-    if workers < 1:
-        raise ValueError("worker count must be positive")
     prepare_output(output)
     env_key = os.environ.get("ADSB_LLM_API_KEY_FILE")
     if not env_key:
         raise SystemExit("ADSB_LLM_API_KEY_FILE is required")
     manifest = load_runtime_manifest(
         runtime_manifest, llm_ablation.MODEL_PIN, allowed_reasoning=("auto",))
+    workers = validate_workers(workers, manifest)
     if Path(env_key).resolve() != Path(manifest["api_key_file"]).resolve():
         raise ValueError("environment API key file differs from runtime manifest")
     base_url = manifest["endpoint"]
@@ -532,6 +557,36 @@ def _read_records(path):
     return records
 
 
+def _check_plan_row(plan_row):
+    if not isinstance(plan_row, dict):
+        raise ValueError("generation plan row differs")
+    if type(plan_row.get("index")) is not int or plan_row["index"] < 0:
+        raise ValueError("generation plan index differs")
+    if type(plan_row.get("candidate_count")) is not int or plan_row["candidate_count"] < 0:
+        raise ValueError("generation plan candidate count differs")
+    if not isinstance(plan_row.get("candidate_ids"), list):
+        raise ValueError("generation plan candidate ids differ")
+    if plan_row["candidate_count"] != len(plan_row["candidate_ids"]):
+        raise ValueError("generation plan candidate count differs")
+    status = plan_row.get("status")
+    if status == "pending":
+        tokens = plan_row.get("prompt_tokens")
+        if type(tokens) is not int or not 1 <= tokens <= llm_ablation.MAX_PROMPT_TOKENS:
+            raise ValueError("generation plan prompt length differs")
+        if not isinstance(plan_row.get("prompt_sha256"), str):
+            raise ValueError("generation plan prompt hash differs")
+        if plan_row.get("skip_reason") is not None:
+            raise ValueError("generation plan pending skip differs")
+    elif status == "skip":
+        if plan_row.get("skip_reason") not in SKIP_REASONS:
+            raise ValueError("generation plan skip reason differs")
+        tokens = plan_row.get("prompt_tokens")
+        if tokens is not None and (type(tokens) is not int or tokens < 0):
+            raise ValueError("generation plan skip length differs")
+    else:
+        raise ValueError("generation plan status differs")
+
+
 def _check_record(record, row, plan_row):
     if type(record["index"]) is not int or record["index"] != plan_row["index"]:
         raise ValueError("annotation index differs")
@@ -559,6 +614,11 @@ def _check_record(record, row, plan_row):
         raise ValueError("annotation reasoning count differs")
     if record["reasoning_sha256"] is not None and not isinstance(record["reasoning_sha256"], str):
         raise ValueError("annotation reasoning hash differs")
+    for name in ("error_class", "cause_class"):
+        if record[name] is not None and not isinstance(record[name], str):
+            raise ValueError("annotation error diagnostics differ")
+    if record["http_status"] is not None and type(record["http_status"]) is not int:
+        raise ValueError("annotation http status differs")
     if record["status"] == "skip":
         if record["skip_reason"] not in SKIP_REASONS:
             raise ValueError("annotation skip reason differs")
@@ -571,10 +631,24 @@ def _check_record(record, row, plan_row):
         raise ValueError("successful annotation has a skip reason")
     if plan_row["status"] != "pending":
         raise ValueError("successful annotation was not planned")
+    if record["finish_reason"] == "length":
+        raise ValueError("successful annotation is truncated")
+    if (
+        type(record["prompt_tokens"]) is not int
+        or not 1 <= record["prompt_tokens"] <= llm_ablation.MAX_PROMPT_TOKENS
+    ):
+        raise ValueError("annotation prompt length differs")
+    if (
+        type(plan_row["prompt_tokens"]) is not int
+        or not 1 <= plan_row["prompt_tokens"] <= llm_ablation.MAX_PROMPT_TOKENS
+    ):
+        raise ValueError("plan prompt length differs")
     if record["prompt_sha256"] != plan_row["prompt_sha256"]:
         raise ValueError("annotation prompt hash differs")
     if record["prompt_tokens"] != plan_row["prompt_tokens"]:
         raise ValueError("annotation prompt length differs")
+    if any(record[name] is not None for name in ("error_class", "cause_class", "http_status")):
+        raise ValueError("successful annotation contains error diagnostics")
     if not isinstance(record["raw"], str):
         raise ValueError("annotation raw response is missing")
     if record["content_sha256"] != _sha(record["raw"]):
@@ -630,6 +704,7 @@ def load_annotations(directory, rows):
     for row in rows:
         plan_row = by_chat[row["chat_id"]]
         record = record_by_chat[row["chat_id"]]
+        _check_plan_row(plan_row)
         if record["index"] != plan_row["index"]:
             raise ValueError("annotation plan index differs")
         tags = _check_record(record, row, plan_row)
