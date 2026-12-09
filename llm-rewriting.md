@@ -115,3 +115,50 @@ Val/test, новый answer.csv и загрузки исключены.
 Генерация: `artifacts/llm_rewriting/`.
 Train CV: `artifacts/llm_rewriting_cv/`.
 Проверки и логи: `artifacts/llm_rewrite_setup/`.
+
+### Проверка схемы
+
+Документация llama.cpp проверена через Context7 и README закреплённого
+commit `d775b8967a46d8beb110d444aa3b8938179e0dd8`:
+https://github.com/ggml-org/llama.cpp/blob/d775b8967a46d8beb110d444aa3b8938179e0dd8/grammars/README.md
+
+Grammar не обеспечивает `uniqueItems`; уникальность ID и тегов
+обязательно проверяет клиент. Число тегов ограничивается размером
+закрытого словаря. Поддержка schema не заменяет проверку привязок.
+Версионный запрос Context7 с `b10573` не поддержан;
+ограничения проверены дополнительно по закреплённому исходнику.
+
+### Проверки перед генерацией
+
+После сведения реализации прошли 325 тестов, `check_no_comments.py`
+и `git diff --check`, exit 0.
+Лог: `artifacts/llm_rewrite_setup/tests.log`.
+
+Живой синтетический smoke проверил полный путь:
+chat template, constrained completion, запись и загрузку аннотаций,
+подключение к реальному tokenizer энкодера.
+Запросы с 2, 1 и 16 кандидатами дали валидные аннотации;
+выходные бюджеты — 55, 31 и 416 токенов. Thinking отсутствовал.
+Случай без кандидатов дал объявленный пропуск.
+Маркеры и бюджеты энкодера соблюдены.
+Доказательства: `artifacts/llm_rewrite_setup/smoke_report.json`,
+`smoke.log`, exit 0.
+
+Отдельно проверены все 19 859 source hash и все 11 652 prompt,
+подходящие по числу кандидатов: изменение target не меняет вход,
+все строки кандидатов совпадают с исходными buyer-span.
+Исторический CV v2 воспроизведён точно.
+Доказательства: `artifacts/llm_rewrite_setup/source_preflight.{json,log}`,
+exit 0.
+
+Команда генерации:
+
+```powershell
+$env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
+.venv\Scripts\python.exe llm_rewriting.py --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+```
+
+Лог: `artifacts/llm_rewrite_setup/generation.log`.
+Возобновление частично завершённого прогона не реализовано.
+Каждая полученная запись сохраняется сразу; существующие артефакты
+не перезаписываются.
