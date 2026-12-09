@@ -718,7 +718,8 @@ def verify_runtime_unchanged(actual):
         raise ValueError("runtime download manifest changed")
 
 
-def load_runtime_manifest(path, model_pin=MODEL_PIN):
+def load_runtime_manifest(path, model_pin=MODEL_PIN,
+                          allowed_reasoning=("off", False, "none")):
     path = Path(path)
     manifest = read_json(path)
     required = (
@@ -753,8 +754,8 @@ def load_runtime_manifest(path, model_pin=MODEL_PIN):
         raise ValueError("runtime context and parallel values must be integers")
     if manifest["parallel"] < 1 or manifest["ctx_size"] < 8192 * manifest["parallel"]:
         raise ValueError("runtime context does not provide an 8192 token slot")
-    if manifest["reasoning"] not in ("off", False, "none"):
-        raise ValueError("runtime reasoning must be off")
+    if manifest["reasoning"] not in allowed_reasoning:
+        raise ValueError("runtime reasoning is not allowed")
     if not isinstance(manifest["api_key_file"], str):
         raise ValueError("runtime api key file must be a string")
     key_path = Path(manifest["api_key_file"])
