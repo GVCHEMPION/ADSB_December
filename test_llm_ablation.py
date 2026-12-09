@@ -216,14 +216,60 @@ class RecordTests(unittest.TestCase):
         baseline = [item["target"] for item in frame]
         records = [
             {"index": index, "valid": False, "text": None, "kind": None,
-             "raw": None, "error_type": "json"}
+             "raw": None, "error_type": "json", "reasoning_char_count": 0,
+             "reasoning_tokens_available": False, "reasoning_budget_hit": False,
+             "generated_tokens": None, "truncated": False, "variant": "FS0R0"}
             for index in range(len(frame))
         ]
         scored, primary = ablation.score_condition(
-            frame, baseline, baseline, baseline, entries, records)
+            frame, baseline, baseline, baseline, entries, records, "FS0R0")
         self.assertEqual(primary, baseline)
         self.assertEqual(scored["coverage"]["invalid_responses"], 4)
         self.assertFalse(scored["passed_screen"])
+
+    def test_semantic_rejection_is_decision_not_json_syntax(self):
+        data = fixture()
+        frame = data.frame[:2]
+        entries = ablation.prepare_condition(frame, data.banks, "FS0R0")
+        responses = {
+            entries[0]["key"]: {
+                "content": '{"kind":"offer","candidate_id":"NONE","message":null}',
+                "finish_reason": "stop", "usage": {},
+            },
+            entries[1]["key"]: {
+                "content": "{not json", "finish_reason": "stop", "usage": {},
+            },
+        }
+        records = ablation.collect_records(entries, responses, "FS0R0")
+        self.assertTrue(records[0]["json_syntax_valid"])
+        self.assertEqual(records[0]["error_type"], "decision")
+        self.assertFalse(records[0]["valid"])
+        self.assertFalse(records[1]["json_syntax_valid"])
+        self.assertEqual(records[1]["error_type"], "json")
+        report = ablation.condition_coverage(entries, records)
+        self.assertEqual(report["decision_invalid"], 1)
+        self.assertEqual(report["json_syntax_invalid"], 1)
+        self.assertEqual(report["all_model_invalid"], 2)
+        self.assertEqual(report["invalid_responses"], 2)
+        self.assertEqual(report["json_syntax_invalid_rate"], 1.0 / 2.0)
+        self.assertEqual(report["all_model_invalid_rate"], 1.0)
+
+    def test_source_binding_rejection_still_falls_back(self):
+        data = fixture()
+        frame = data.frame[:1]
+        entries = ablation.prepare_condition(frame, data.banks, "FS0R0")
+        response = {
+            "content": '{"kind":"offer","candidate_id":"c0","message":1}',
+            "finish_reason": "stop", "usage": {},
+        }
+        records = ablation.collect_records(entries, {entries[0]["key"]: response}, "FS0R0")
+        self.assertTrue(records[0]["json_syntax_valid"])
+        self.assertEqual(records[0]["error_type"], "binding")
+        baseline = [item["target"] for item in frame]
+        scored, primary = ablation.score_condition(
+            frame, baseline, baseline, baseline, entries, records, "FS0R0")
+        self.assertEqual(primary, baseline)
+        self.assertEqual(scored["coverage"]["all_model_invalid"], 1)
 
 
 class ReasoningTests(unittest.TestCase):
@@ -288,7 +334,55 @@ class ReasoningTests(unittest.TestCase):
         self.assertIsNone(record["reasoning_token_count"])
         self.assertFalse(record["reasoning_tokens_available"])
         self.assertEqual(record["reasoning_char_count"], 5)
-        self.assertFalse(record["reasoning_budget_hit"])
+        self.assertIsNone(record["reasoning_budget_hit"])
+
+    def test_total_completion_tokens_do_not_imply_budget_hit(self):
+        entry = self.entry()
+        response = {
+            "content": '{"kind":"none","candidate_id":"NONE","message":null}',
+            "reasoning": "x" * 10, "finish_reason": "stop",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 800,
+                      "total_tokens": 810},
+        }
+        record = ablation.collect_records([entry], {entry["key"]: response}, "FS0R1")[0]
+        self.assertTrue(record["valid"])
+        self.assertIsNone(record["reasoning_token_count"])
+        self.assertFalse(record["reasoning_tokens_available"])
+        self.assertIsNone(record["reasoning_budget_hit"])
+
+    def test_off_mode_never_reports_budget_hit(self):
+        entry = self.entry("FS0R0")
+        response = {
+            "content": '{"kind":"none","candidate_id":"NONE","message":null}',
+            "reasoning": None, "finish_reason": "stop",
+            "usage": {"completion_tokens": 800},
+        }
+        record = ablation.collect_records([entry], {entry["key"]: response}, "FS0R0")[0]
+        self.assertIs(record["reasoning_budget_hit"], False)
+
+    def test_diagnostics_expose_activity_and_unknowns(self):
+        data = fixture()
+        current = negative("diag-row", "diag-group", "Goods")
+        frame = [current]
+        entries = ablation.prepare_condition(frame, data.banks, "FS0R1")
+        response = {
+            "content": '{"kind":"none","candidate_id":"NONE","message":null}',
+            "reasoning": "z" * 7, "finish_reason": "length",
+            "usage": {"completion_tokens": 300},
+        }
+        records = ablation.collect_records(entries, {entries[0]["key"]: response}, "FS0R1")
+        baseline = [current["target"]]
+        scored, _ = ablation.score_condition(
+            frame, baseline, baseline, baseline, entries, records, "FS0R1")
+        summary = scored["diagnostics"]
+        self.assertTrue(summary["reasoning"])
+        self.assertEqual(summary["generated_with_reasoning"], 1)
+        self.assertTrue(summary["reasoning_active"])
+        self.assertEqual(summary["reasoning_char_sum"], 7)
+        self.assertEqual(summary["generated_token_sum"], 300)
+        self.assertEqual(summary["reasoning_tokens_unavailable"], 1)
+        self.assertEqual(summary["reasoning_budget_hit_unknown"], 1)
+        self.assertEqual(summary["finish_length"], 1)
 
 
 class OutputTests(unittest.TestCase):
