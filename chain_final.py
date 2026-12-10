@@ -229,6 +229,9 @@ def require_fit_report(output=OUTPUT):
     for name, sha in artifacts.items():
         if digest(output / name) != sha:
             raise ValueError("chain final fit artifact changed")
+    fit_data = read_json(output / "fit_data.json")
+    if fit_data.get("thresholds") != fit_report.get("thresholds"):
+        raise ValueError("chain final fit thresholds differ from fit data")
     return fit_report, plan
 
 
@@ -324,7 +327,9 @@ def body_oof(tune, features, holdouts, fitter=fit_predict):
     scores = [None] * len(tune.candidates)
     entries = []
     for number, holdout in enumerate(holdouts):
-        training_rows = chain.complement_rows(len(tune.rows), holdout)
+        training_rows = [
+            index for other, part in enumerate(holdouts) if other != number for index in part
+        ]
         training_data = slice_data(tune, training_rows)
         chain.check_holdout_exclusion(tune, holdout, training_data)
         training_features = take_rows(features, tune, training_rows)
@@ -516,6 +521,13 @@ def require_val_passed(output=OUTPUT):
         raise ValueError("chain final validation plan hash differs")
     if report.get("model_sha256") != fit_report["model_sha256"]:
         raise ValueError("chain final validation model hashes differ")
+    if report.get("thresholds") != fit_report["thresholds"]:
+        raise ValueError("chain final validation thresholds differ")
+    predictions = read_json(output / "val_predictions.json")
+    if predictions.get("thresholds") != fit_report["thresholds"]:
+        raise ValueError("chain final validation prediction thresholds differ")
+    if predictions.get("model_sha256") != fit_report["model_sha256"]:
+        raise ValueError("chain final validation prediction model hashes differ")
     if report.get("val_started_sha256") != digest(output / "val_started.json"):
         raise ValueError("chain final validation start hash differs")
     if report.get("predictions_sha256") != digest(output / "val_predictions.json"):

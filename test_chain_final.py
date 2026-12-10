@@ -7,7 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+import numpy as np
 
+import cb_crossfit
 import chain_final as final
 from baseline import VERTICALS
 from candidates import Candidate
@@ -178,6 +180,30 @@ class BodyOofTests(unittest.TestCase):
             self.assertEqual(sorted(predict_ids), sorted(holdout_set))
         self.assertEqual(holdouts, row_folds(tune.rows))
 
+    def test_body_oof_fit_order_matches_cb_crossfit_oof(self):
+        specs = [["0"], ["1", "2"], [], ["3"], ["4", "5"], ["6"], ["7"], ["8"], ["9"],
+                 ["10"], ["11"], ["12"]]
+        tune = make_sparse(specs)
+        features = [[index] for index in range(len(tune.candidates))]
+        holdouts = row_folds(tune.rows)
+
+        def capture(calls):
+            def fitter(name, fit_features, fit_labels, predict_features):
+                calls.append((
+                    [int(value[0]) for value in fit_features],
+                    [int(value[0]) for value in predict_features],
+                ))
+                return SimpleNamespace(), [0.5] * len(predict_features)
+            return fitter
+
+        body_calls = []
+        final.body_oof(tune, features, holdouts, fitter=capture(body_calls))
+        cv_calls = []
+        cb_crossfit.crossfit_oof(
+            np.asarray(features), final.candidate_labels(tune), tune, holdouts,
+            fitter=capture(cv_calls))
+        self.assertEqual(body_calls, cv_calls)
+
 
 class GateTests(unittest.TestCase):
     def test_macro_must_exceed_v3(self):
@@ -300,19 +326,33 @@ class ArtifactTests(unittest.TestCase):
                 (output / name).write_bytes(name.encode("utf-8"))
                 models[name] = final.digest(output / name)
             artifacts = {}
+            thresholds = dict.fromkeys(VERTICALS, 0.5)
+            (output / "fit_data.json").write_text(
+                json.dumps({"thresholds": thresholds}), encoding="utf-8")
+            (output / "fit_frame.json").write_text(
+                json.dumps({"frame": []}), encoding="utf-8")
             for name in ("fit_data.json", "fit_frame.json"):
-                (output / name).write_bytes(name.encode("utf-8"))
                 artifacts[name] = final.digest(output / name)
             report = {
                 "phase": "fit_complete", "selected": "catboost", "passed": True,
                 "plan_sha256": final.digest(output / "fit_plan.json"),
-                "state": {"s": 1}, "thresholds": dict.fromkeys(VERTICALS, 0.5),
+                "state": {"s": 1}, "thresholds": thresholds,
                 "model_sha256": models, "artifact_sha256": artifacts,
             }
             (output / "fit_report.json").write_text(json.dumps(report), encoding="utf-8")
             loaded, plan = final.require_fit_report(output)
             self.assertEqual(loaded["model_sha256"], models)
             self.assertEqual(plan["state"], {"s": 1})
+            (output / "fit_data.json").write_text(
+                json.dumps({"thresholds": dict.fromkeys(VERTICALS, 0.9)}), encoding="utf-8")
+            report["artifact_sha256"]["fit_data.json"] = final.digest(output / "fit_data.json")
+            (output / "fit_report.json").write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "thresholds differ"):
+                final.require_fit_report(output)
+            (output / "fit_data.json").write_text(
+                json.dumps({"thresholds": thresholds}), encoding="utf-8")
+            report["artifact_sha256"]["fit_data.json"] = final.digest(output / "fit_data.json")
+            (output / "fit_report.json").write_text(json.dumps(report), encoding="utf-8")
             (output / "body_full.pkl").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "model artifact changed"):
                 final.require_fit_report(output)
@@ -339,6 +379,113 @@ class ArtifactTests(unittest.TestCase):
             (output / "head_full.pt").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "model artifact changed"):
                 final.load_models(output, report)
+
+
+class FitPersistenceTests(unittest.TestCase):
+    def test_fit_persists_all_models_and_metadata_then_val_binds_thresholds(self):
+        tune_rows = [{"chat_id": f"t{index}"} for index in range(final.TUNE_ROWS)]
+        tune = SimpleNamespace(
+            rows=tune_rows,
+            candidates=[object() for _ in range(final.TUNE_CANDIDATES)],
+            row_ranges=[],
+        )
+        holdouts = [[0], [1], [2]]
+        thresholds = dict.fromkeys(VERTICALS, 0.5)
+        inner_body = [
+            {
+                "index": index, "holdout_rows": [index],
+                "training_rows": [index + 1, index + 2],
+                "holdout_candidates": [index], "training_candidates": [index + 1, index + 2],
+                "holdout_scores": [0.5], "model": object(),
+            }
+            for index in range(3)
+        ]
+        result = {
+            "details": [
+                {
+                    "index": index, "holdout_rows": [index],
+                    "training_rows": [index + 1, index + 2],
+                    "holdout_candidates": [index],
+                    "training_candidates": [index + 1, index + 2],
+                    "folds": [[0], [1]], "oof": [0.1, 0.2],
+                    "holdout_probabilities": [0.5], "labels": {"rows": 2},
+                    "models": [object(), object()], "head": RejectionModel(),
+                }
+                for index in range(3)
+            ],
+            "row_probabilities": [0.5] * final.TUNE_ROWS,
+            "thresholds": thresholds, "frame": [], "full_head": RejectionModel(),
+        }
+        fake_fit = {"state": {"s": 1}}
+        fake_val = {"metrics": {"macro_f1": final.V3_VAL_MACRO}}
+
+        def fake_matrix(*args):
+            return np.zeros((final.TUNE_CANDIDATES, final.LLM_DIM))
+
+        def fake_fit_predict(*args):
+            return object(), [0.5] * final.TUNE_CANDIDATES
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "chain_final"
+            real_digest = final.digest
+
+            def fake_digest(path):
+                return real_digest(path) if str(Path(path)).startswith(str(output)) else "sha"
+
+            with patch.object(final, "load_context", return_value={"rows": []}), patch.object(
+                    final, "read_json", return_value={}), patch.object(
+                    final, "require_chain_cv", return_value={"report": {"passed": True}}), patch.object(
+                    final, "require_v3", return_value=(fake_fit, {}, fake_val)), patch.object(
+                    final, "frozen_state", return_value={"s": 1}), patch.object(
+                    final, "check_final_state"), patch.object(
+                    final, "partition", return_value={"fit": [], "control": [], "tune": tune_rows}), patch.object(
+                    final, "assert_partition"), patch.object(
+                    final, "Encoded", return_value=tune), patch.object(
+                    final, "load_annotations", return_value={}), patch.object(
+                    final, "tune_payload", return_value={
+                        "base": [0.5] * final.TUNE_CANDIDATES,
+                        "legacy": [0.5] * final.TUNE_CANDIDATES,
+                        "llm": [0.5] * final.TUNE_CANDIDATES,
+                    }), patch.object(
+                    final, "llm_matrix", side_effect=fake_matrix), patch.object(
+                    final, "row_folds", return_value=holdouts), patch.object(
+                    final, "candidate_indices", side_effect=lambda data, rows: list(rows)), patch.object(
+                    final, "candidate_labels",
+                    return_value=np.zeros(final.TUNE_CANDIDATES, dtype=np.int8)), patch.object(
+                    final, "body_oof",
+                    return_value=([0.5] * final.TUNE_CANDIDATES, inner_body)), patch.object(
+                    final.chain, "chain_fold", return_value=result), patch.object(
+                    final, "fit_predict", side_effect=fake_fit_predict), patch.object(
+                    final, "digest", side_effect=fake_digest):
+                report = final.fit(output)
+
+            loaded, plan = final.require_fit_report(output)
+            self.assertEqual(set(report["model_sha256"]), set(final.MODEL_FILES))
+            self.assertTrue(all((output / name).exists() for name in final.MODEL_FILES))
+            models = final.load_models(output, loaded)
+            self.assertEqual(set(models), set(final.MODEL_FILES))
+            self.assertEqual(loaded["thresholds"], thresholds)
+            self.assertEqual(plan["state"], {"s": 1})
+
+            (output / "val_started.json").write_text("{}", encoding="utf-8")
+            (output / "val_predictions.json").write_text(json.dumps({
+                "thresholds": thresholds, "model_sha256": loaded["model_sha256"],
+            }), encoding="utf-8")
+            (output / "val_report.json").write_text(json.dumps({
+                "phase": "val_evaluated", "selected": "catboost", "passed": True,
+                "thresholds": thresholds, "model_sha256": loaded["model_sha256"],
+                "fit_plan_sha256": final.digest(output / "fit_plan.json"),
+                "fit_report_sha256": final.digest(output / "fit_report.json"),
+                "val_started_sha256": final.digest(output / "val_started.json"),
+                "predictions_sha256": final.digest(output / "val_predictions.json"),
+            }), encoding="utf-8")
+            self.assertTrue(final.require_val_passed(output)["passed"])
+            (output / "val_predictions.json").write_text(json.dumps({
+                "thresholds": dict.fromkeys(VERTICALS, 0.9),
+                "model_sha256": loaded["model_sha256"],
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "prediction thresholds differ"):
+                final.require_val_passed(output)
 
 
 if __name__ == "__main__":
