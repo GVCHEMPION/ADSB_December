@@ -11,7 +11,7 @@ from torch import nn
 import listwise_trial as trial
 from llm_stack import LLM_DIM
 from refusal import RejectionModel
-from round2 import metrics
+from round2 import digest as file_digest, metrics
 from reserve_common import VERTICALS
 
 
@@ -76,7 +76,7 @@ class OutputGuardTests(unittest.TestCase):
 
 class StateTests(unittest.TestCase):
     def test_state_extension_detects_new_source_or_control_change(self):
-        control = {"bindings": {"plan.json": "sha"}}
+        control = {"bindings": {"plan.json": "model"}}
         with patch.object(trial, "chain_cv_state", side_effect=lambda *args: {"base": 1}), patch.object(
                 trial, "source_hashes", return_value={"listwise": "a"}), patch.object(
                 trial, "reserve_hashes", return_value={"reserve": "b"}), patch.object(
@@ -88,7 +88,7 @@ class StateTests(unittest.TestCase):
             self.assertEqual(
                 state["chain_final_source_sha256"],
                 {"chain_final.py": "model", "test_chain_final.py": "model"})
-            self.assertEqual(state["control_bindings"], {"plan.json": "sha"})
+            self.assertEqual(state["control_bindings"], {"plan.json": "model"})
             self.assertEqual(state["model_weights_sha256"], "model")
             trial.check_cv_state(state, {}, {}, control)
             changed = {"bindings": {"plan.json": "other"}}
@@ -118,6 +118,37 @@ class StateTests(unittest.TestCase):
             with patch.object(trial, "source_hashes", return_value={"listwise": "b"}):
                 with self.assertRaises(ValueError):
                     trial.check_cv_state(state, {}, {}, control)
+
+
+class ControlFileTests(unittest.TestCase):
+    def test_control_files_are_rehashed_after_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "plan.json").write_text("old", encoding="utf-8")
+            (root / "fold_0").mkdir()
+            (root / "fold_0/evaluation.json").write_text("old", encoding="utf-8")
+            bindings = {
+                "plan.json": file_digest(root / "plan.json"),
+                "fold_0/evaluation.json": file_digest(root / "fold_0/evaluation.json"),
+            }
+            control = {"bindings": dict(bindings)}
+
+            def hashed(path):
+                return file_digest(path) if str(path).startswith(str(root)) else "model"
+
+            with patch.object(trial, "CONTROL", root), patch.object(
+                    trial, "chain_cv_state", side_effect=lambda *args: {}), patch.object(
+                    trial, "source_hashes", return_value={}), patch.object(
+                    trial, "reserve_hashes", return_value={}), patch.object(
+                    trial, "chain_final_hashes", return_value={}), patch.object(
+                    trial, "digest", side_effect=hashed):
+                state = trial.cv_state({}, {}, control)
+                self.assertEqual(state["control_bindings"], bindings)
+                trial.check_cv_state(state, {}, {}, control)
+                (root / "fold_0/evaluation.json").write_text("changed", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "control changed"):
+                    trial.check_cv_state(state, {}, {}, control)
+            self.assertEqual(control["bindings"], bindings)
 
 
 class ReportTests(unittest.TestCase):
