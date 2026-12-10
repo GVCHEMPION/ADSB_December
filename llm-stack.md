@@ -109,3 +109,26 @@ Preflight восстановил оба контроля, все held-out зап
 ```powershell
 .venv\Scripts\python.exe llm_stack_trial.py
 ```
+
+### Проверки перед прогоном
+
+После сведения реализации прошли 352 теста, `check_no_comments.py`
+и `git diff --check`, exit 0.
+Лог: `artifacts/llm_stack_setup/tests.log`.
+
+Проверены реальные матрицы calibration/evaluation всех пяти folds:
+131 столбец, включая 20 новых. Прежние 111 столбцов совпали точно.
+Изменение target не изменило ни одного признака.
+Крайние веса смеси точно воспроизводят v2 и sparse + LLM-энкодер.
+Проверены непересечение stack-fit/tune/evaluation и source-привязки.
+Доказательства: `artifacts/llm_stack_setup/feature_preflight.{json,log}`,
+exit 0.
+
+Кандидатные оценки не имеют отдельной криптографической подписи
+порядка при создании старого кэша. Проверка опирается на закреплённый
+код создания, исходный input audit, длины векторов, совпадение sparse
+и восстановление исторических записей и прогнозов.
+Новый candidate signature фиксирует текущий порядок.
+Повторного прогона энкодеров здесь нет.
+
+Лог сравнения: `artifacts/llm_stack_setup/cv_run.log`.
