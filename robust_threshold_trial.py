@@ -234,7 +234,9 @@ def load_fold(context, reference_plan, cache, annotations, fold, a_documents, co
             "a_scores_sha256": a_fold["scores_sha256"],
             "a_models": a_fold["models"],
             "chain_models": chain_doc["entry"]["models"],
-            "body_models": 50, "head_models": 20,
+            "body_models": replay["a_body_models"] + sum(
+                len(entry["models"]) for entry in entries),
+            "head_models": len(entries) + 1,
         },
     }
 
@@ -242,7 +244,9 @@ def load_fold(context, reference_plan, cache, annotations, fold, a_documents, co
 def run_fold(cv_root, fold, fold_data, control):
     folder = Path(cv_root) / f"fold_{fold}"
     folder.mkdir(parents=True, exist_ok=False)
-    thresholds = bootstrap_thresholds(fold_data["frame"], fold_data["row_probabilities"])
+    fold_seed = SEED + fold
+    thresholds = bootstrap_thresholds(
+        fold_data["frame"], fold_data["row_probabilities"], seed=fold_seed)
     final = final_thresholds(thresholds)
     texts = predictions(
         fold_data["evaluation_records"], fold_data["evaluation_probabilities"], final)
@@ -259,7 +263,7 @@ def run_fold(cv_root, fold, fold_data, control):
         "frame_sha256": frame_sha, "probabilities_sha256": probabilities_sha,
     })
     exclusive_write(folder / "thresholds.json", {
-        "protocol": PROTOCOL, "seed": SEED, "repetitions": B, "fallback": FALLBACK,
+        "protocol": PROTOCOL, "seed": fold_seed, "repetitions": B, "fallback": FALLBACK,
         "group_count": len(groups), "groups_sha256": hash_payload(groups),
         "frame_sha256": frame_sha, "probabilities_sha256": probabilities_sha,
         "thresholds": thresholds, "final": final,
@@ -288,7 +292,9 @@ def run_fold(cv_root, fold, fold_data, control):
             "calibration_sha256": digest(folder / "calibration.json"),
             "evaluation_sha256": digest(folder / "evaluation.json"),
         },
-        "replay": {"body_models": 50, "head_models": 20, "new_models": 0},
+        "replay": {
+            "body_models": fold_data["source"]["body_models"],
+            "head_models": fold_data["source"]["head_models"], "new_models": 0},
     }
     exclusive_write(folder / "fold.json", entry)
     return entry, texts
@@ -300,6 +306,7 @@ def build_plan(context, control, state, annotation_count):
         "folds": FOLDS, "bootstrap": B, "seed": SEED,
         "algorithm": {
             "resampling": "random.Random(seed).choices(sorted_unique_groups, k=len(groups))",
+            "fold_seed": "seed + outer fold index",
             "replicate_thresholds": "baseline.tune_thresholds(round2.as_best(resampled_frame, resampled_probabilities))",
             "final": "per-category median of all 200 replicate thresholds",
             "fallback": FALLBACK, "missing_or_empty_category": "baseline fallback 1.1",
@@ -355,6 +362,7 @@ def cv(output=OUTPUT):
     cv_root = Path(output) / "cv"
     check_cpu_only()
     prepare_cv(cv_root)
+    torch.set_num_threads(4)
     started = time.monotonic()
     context = load_context()
     reference_plan = read_json(ht.LLM_CV / "plan.json")

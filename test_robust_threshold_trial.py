@@ -96,7 +96,7 @@ def fake_fold_data():
         "evaluation_records": evaluation_records,
         "evaluation_probabilities": [0.95, 0.2],
         "source": {"chain_folder": "artifacts/chain_crossfit/cv/fold_0",
-                   "body_models": 50, "head_models": 20},
+                   "body_models": 10, "head_models": 4},
     }
 
 
@@ -146,6 +146,9 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual(plan["replay"]["chain_body_models"], 30)
         self.assertEqual(plan["replay"]["head_models"], 20)
         self.assertEqual(plan["replay"]["new_models"], 0)
+        self.assertEqual(plan["replay"]["a_body_models"]
+                         + plan["replay"]["chain_body_models"], 50)
+        self.assertEqual(plan["algorithm"]["fold_seed"], "seed + outer fold index")
         self.assertEqual(plan["control"]["macro_f1"], trial.ht.CONTROL_MACRO)
         self.assertIn(str(trial.ht.CONTROL_MACRO), plan["gate"]["primary"])
 
@@ -323,12 +326,46 @@ class SaveAndGuardTests(unittest.TestCase):
                              digest(out / "thresholds.json"))
             self.assertEqual(entry["source"]["chain_folder"],
                              "artifacts/chain_crossfit/cv/fold_0")
+            self.assertEqual(entry["source"]["body_models"], 10)
+            self.assertEqual(entry["source"]["head_models"], 4)
             self.assertEqual(entry["replay"], {
-                "body_models": 50, "head_models": 20, "new_models": 0})
+                "body_models": 10, "head_models": 4, "new_models": 0})
             self.assertEqual(entry["metric_line"]["macro_f1"],
                              entry["metrics"]["macro_f1"])
             self.assertEqual(entry["control"]["delta"],
                              entry["metrics"]["macro_f1"] - 0.8)
+
+    def test_fold_seed_is_seed_plus_fold(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "cv"
+            calls = []
+            real = trial.bootstrap_thresholds
+
+            def capture(frame, probabilities, repetitions=trial.B, seed=trial.SEED):
+                calls.append({"seed": seed, "repetitions": repetitions})
+                return real(frame, probabilities, repetitions, seed)
+
+            with patch.object(trial, "bootstrap_thresholds", side_effect=capture):
+                entry, _ = trial.run_fold(root, 3, fake_fold_data(), fake_control())
+            self.assertEqual(calls, [{"seed": 734, "repetitions": 200}])
+            metadata = json.loads(
+                (root / "fold_3" / "thresholds.json").read_text(encoding="utf-8"))
+            self.assertEqual(metadata["seed"], 734)
+            self.assertEqual(len(metadata["thresholds"]), 200)
+            self.assertEqual(metadata["thresholds"], trial.bootstrap_thresholds(
+                fake_fold_data()["frame"], fake_fold_data()["row_probabilities"],
+                seed=734))
+            self.assertEqual(entry["thresholds"], metadata["final"])
+
+    def test_cv_sets_four_threads_after_guard(self):
+        with patch.object(trial, "check_cpu_only") as guard, patch.object(
+                trial, "prepare_cv"), patch.object(
+                trial.torch, "set_num_threads") as threads, patch.object(
+                trial, "load_context", side_effect=RuntimeError("stop")):
+            with self.assertRaises(RuntimeError):
+                trial.cv(Path("unused"))
+        guard.assert_called_once()
+        threads.assert_called_once_with(4)
 
     def test_cpu_guard_runs_before_prepare(self):
         with patch.object(torch.cuda, "is_available", return_value=True):
