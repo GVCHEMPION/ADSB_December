@@ -136,6 +136,10 @@ class SummaryTests(unittest.TestCase):
         self.texts = ["100", "NONE"]
         self.control = {
             "texts": ["100", "NONE"], "macro_f1": 0.8, "metrics": category_metrics(0.8),
+            "records": [
+                {"chat_id": "a", "group": "ga", "vertical": "Goods", "target": "100"},
+                {"chat_id": "b", "group": "gb", "vertical": "Goods", "target": "NONE"},
+            ],
         }
         self.folds = [fold_entry(0.81) for _ in range(3)] + [
             fold_entry(0.79) for _ in range(2)]
@@ -177,6 +181,31 @@ class SummaryTests(unittest.TestCase):
         result = self.run_summary(category_metrics(0.8), 0.01)
         self.assertFalse(result["passed"])
         self.assertFalse(result["gates"]["primary_macro_interval"]["passed"])
+
+    def assert_alignment_rejects(self, pattern):
+        with self.assertRaisesRegex(ValueError, pattern):
+            trial.summarize(self.records, self.texts, self.control, self.folds)
+
+    def test_permuted_chat_ids_are_rejected(self):
+        self.records[0]["chat_id"] = "b"
+        self.records[1]["chat_id"] = "a"
+        self.assert_alignment_rejects("chat_id differs")
+
+    def test_group_mismatch_is_rejected(self):
+        self.records[0]["group"] = "other"
+        self.assert_alignment_rejects("group differs")
+
+    def test_target_mismatch_is_rejected(self):
+        self.records[1]["target"] = "100"
+        self.assert_alignment_rejects("target differs")
+
+    def test_missing_text_is_rejected(self):
+        self.texts.pop()
+        self.assert_alignment_rejects("not aligned")
+
+    def test_control_length_mismatch_is_rejected(self):
+        self.control["records"].pop()
+        self.assert_alignment_rejects("not aligned")
 
 
 class StateTests(unittest.TestCase):

@@ -204,7 +204,18 @@ def build_report(started, folds, summary, control, state):
     }
 
 
+def check_pooled_alignment(records, texts, control):
+    if not (len(records) == len(texts) == len(control["records"])
+            == len(control["texts"])):
+        raise ValueError("Pooled cross-fit rows are not aligned with v3")
+    for row, reference in zip(records, control["records"]):
+        for key in ("chat_id", "group", "vertical", "target"):
+            if key not in row or key not in reference or row[key] != reference[key]:
+                raise ValueError(f"Pooled cross-fit {key} differs from v3")
+
+
 def summarize(records, texts, control, folds):
+    check_pooled_alignment(records, texts, control)
     result = metrics(records, texts)
     interval = paired_interval(
         records, control["texts"], texts, CONFIDENCE, REPETITIONS)
