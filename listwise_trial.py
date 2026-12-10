@@ -26,7 +26,7 @@ from listwise_encoder import (
     listwise_counts, predict_logits, row_softmax, train_listwise,
 )
 from refusal import make_records, reject_scores
-from reserve_common import load_control, metric_line, summarize
+from reserve_common import CONTROL, load_control, metric_line, summarize
 from rewriting import REWRITE_SUFFIX_BUDGET
 from round2 import digest, metrics, outer_split
 from timeline_trial import exclusive_write, validate_encoder_cache
@@ -91,12 +91,20 @@ def chain_final_hashes():
     return {path: digest(path) for path in CHAIN_FINAL_SOURCES}
 
 
+def control_hashes(control):
+    expected = dict(control["bindings"])
+    result = {relative: digest(CONTROL / relative) for relative in expected}
+    if result != expected:
+        raise ValueError("Frozen chain control changed after load_control")
+    return result
+
+
 def cv_state(context, reference_plan, control):
     state = chain_cv_state(context, reference_plan)
     state["listwise_source_sha256"] = source_hashes()
     state["reserve_common_sha256"] = reserve_hashes()
     state["chain_final_source_sha256"] = chain_final_hashes()
-    state["control_bindings"] = dict(control["bindings"])
+    state["control_bindings"] = control_hashes(control)
     state["model_manifest_sha256"] = digest(ENCODER_MODEL / "download_manifest.json")
     state["model_weights_sha256"] = digest(ENCODER_MODEL / "model.safetensors")
     state["model_revision"] = REVISION
