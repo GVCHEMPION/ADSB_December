@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
+import numpy as np
 
 import decision_trial as trial
 from baseline import VERTICALS, tune_thresholds
@@ -30,15 +31,19 @@ def category_metrics(macro, value=0.8):
     return result
 
 
-def fake_data(count, prefix="c"):
+def fake_data(count, prefix="c", positives=None):
     rows = []
     candidates = []
     ranges = []
     for index in range(count):
         text = str(10 + index)
+        if positives is None:
+            target = text if index % 2 == 0 else "NONE"
+        else:
+            target = text if index < positives else "NONE"
         rows.append({
             "chat_id": f"{prefix}{index}", "group": f"{prefix}g{index}", "vertical": "Goods",
-            "target": text if index % 2 == 0 else "NONE",
+            "target": target,
             "messages": [{"side": False, "text": text}],
         })
         start = len(candidates)
@@ -52,7 +57,7 @@ def build_split(calibration, evaluation):
     labels = candidate_labels(calibration)
     fit_indices = candidate_indices(calibration, fit_rows)
     tune_indices = candidate_indices(calibration, tune_rows)
-    positive = int(sum(labels[index] for index in fit_indices))
+    positive = trial.positive_count(labels, fit_indices)
     return {
         "fit_rows": fit_rows, "tune_rows": tune_rows,
         "fit_candidate_indices": fit_indices, "tune_candidate_indices": tune_indices,
@@ -173,6 +178,23 @@ class SplitSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "candidate signatures"):
             trial.check_fold_metadata(
                 0, self.calibration, self.evaluation, info, metadata, 0)
+
+    def test_positive_count_handles_int8_range(self):
+        labels = np.asarray([1] * 724 + [0] * 2565, dtype=np.int8)
+        indices = list(range(len(labels)))
+        self.assertEqual(trial.positive_count(labels, indices), 724)
+        self.assertEqual(trial.positive_count(labels, [0, 724, 3288]), 1)
+
+    def test_many_positive_fit_labels_bind_without_overflow(self):
+        calibration = fake_data(3289, positives=724)
+        evaluation = fake_data(5, "e")
+        split = build_split(calibration, evaluation)
+        fit_positive = trial.positive_count(
+            candidate_labels(calibration), candidate_indices(calibration, split["fit_rows"]))
+        self.assertGreater(fit_positive, 127)
+        self.assertEqual(split["fit_positive_candidates"], fit_positive)
+        info = trial.check_split_source(calibration, evaluation, split, 0)
+        self.assertEqual(info["fit_rows"], split["fit_rows"])
 
 
 class LabelTests(unittest.TestCase):

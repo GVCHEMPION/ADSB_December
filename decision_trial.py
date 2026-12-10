@@ -192,6 +192,10 @@ def confusion_counts(result):
     }
 
 
+def positive_count(labels, indices):
+    return sum(int(labels[index]) for index in indices)
+
+
 def check_split_source(calibration, evaluation, split, fold):
     fit_rows, tune_rows = split_calibration(calibration.rows)
     fit_indices = candidate_indices(calibration, fit_rows)
@@ -215,7 +219,7 @@ def check_split_source(calibration, evaluation, split, fold):
         "evaluation_candidate_signature": candidate_signature(evaluation),
     }
     labels = candidate_labels(calibration)
-    positive = int(sum(labels[index] for index in fit_indices))
+    positive = positive_count(labels, fit_indices)
     expected["fit_positive_candidates"] = positive
     expected["fit_labels"] = {
         "positive": positive, "negative": len(fit_indices) - positive,
