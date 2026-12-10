@@ -273,3 +273,28 @@ $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.t
 
 Лог: `artifacts/llm_final_setup/test_generation.log`.
 На этом этапе платформенная попытка ещё не расходуется.
+
+### Test-аннотации готовы
+
+Генерация завершилась с exit 0.
+Из 1936 запросов получены 1933 валидные аннотации,
+3 ответа отклонены по привязкам. Пропущены 1402 диалога
+без кандидатов и 11 сверх лимита. Ошибок транспорта
+и unexpected reasoning нет.
+
+Независимо проверены все 5118 кандидатов:
+4708 используют LLM-вход, 410 — точный legacy fallback.
+Все source-привязки, маркеры и бюджеты корректны.
+Входы не зависят от target. Подтверждены val-pass и неизменность
+моделей, данных и артефактов. Ключ в выходных файлах отсутствует.
+Доказательства: `artifacts/llm_final_setup/test_generation_audit.{json,log}`,
+exit 0.
+
+Команда локальной сборки candidate CSV:
+
+```powershell
+.venv\Scripts\python.exe llm_final.py submission
+```
+
+Лог: `artifacts/llm_final_setup/submission.log`.
+Команда не загружает файл на платформу.
