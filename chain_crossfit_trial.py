@@ -68,7 +68,7 @@ REPORT_KEYS = (
 )
 LIMITATIONS = (
     "One joint chain configuration only; no grid, seed, threshold, or feature search is used.",
-    "The inner CatBoost body is cross-fitted within each outer calibration training half with two folds; head holdout groups are excluded from every inner fit and prediction.",
+    "The inner CatBoost body is cross-fitted within each outer calibration training partition with two folds; head holdout groups are excluded from every inner fit and prediction.",
     "Head thresholds are tuned on whole-chain out-of-fold probabilities only; in-sample or saved reference thresholds are not used.",
     "The final head consumes the already audited full-calibration A out-of-fold CatBoost scores; the A body CatBoost models are reused without retraining.",
     "The 99% interval is a per-comparison paired group interval, not a familywise guarantee.",
@@ -313,20 +313,25 @@ def save_chain_fold(folder, fold, parts, calibration, evaluation, a_fold, result
             name = f"cb_{number}.pkl"
             inner_hashes[name] = save_model(head_folder / name, estimator)
         head_hash = save_head(head_folder / "head.pt", detail["head"])
+        fold_rows = [
+            [detail["training_rows"][index] for index in fold]
+            for fold in detail["folds"]
+        ]
+        fold_candidates = [
+            candidate_indices(
+                calibration,
+                [detail["training_rows"][index] for index in fold],
+            )
+            for fold in detail["folds"]
+        ]
         exclusive_write(head_folder / "inner.json", {
             "holdout_rows": detail["holdout_rows"],
             "training_rows": detail["training_rows"],
             "holdout_candidates": detail["holdout_candidates"],
             "training_candidates": detail["training_candidates"],
             "folds": detail["folds"],
-            "fold_rows": [
-                [detail["training_rows"][index] for index in fold]
-                for fold in detail["folds"]
-            ],
-            "fold_candidates": [
-                [detail["training_candidates"][index] for index in fold]
-                for fold in detail["folds"]
-            ],
+            "fold_rows": fold_rows,
+            "fold_candidates": fold_candidates,
             "oof_scores": detail["oof"],
             "labels": detail["labels"],
             "models": inner_hashes,
@@ -342,14 +347,11 @@ def save_chain_fold(folder, fold, parts, calibration, evaluation, a_fold, result
             "holdout_candidates": detail["holdout_candidates"],
             "training_candidates": detail["training_candidates"],
             "folds": detail["folds"],
-            "holdout_group_counts": [
-                len({calibration.rows[index]["group"] for index in rows})
-                for rows in detail["holdout_rows"]
-            ],
-            "holdout_groups_sha256": [
-                group_hash([calibration.rows[index] for index in rows])
-                for rows in detail["holdout_rows"]
-            ],
+            "fold_rows": fold_rows, "fold_candidates": fold_candidates,
+            "holdout_group_count": len(
+                {calibration.rows[index]["group"] for index in detail["holdout_rows"]}),
+            "holdout_groups_sha256": group_hash(
+                [calibration.rows[index] for index in detail["holdout_rows"]]),
             "training_group_count": len(
                 {calibration.rows[index]["group"] for index in detail["training_rows"]}),
             "training_groups_sha256": group_hash(
@@ -360,7 +362,7 @@ def save_chain_fold(folder, fold, parts, calibration, evaluation, a_fold, result
             "source_a_model": f"artifacts/cb_crossfit/cv/fold_{fold}/inner_{detail['index']}.pkl",
             "source_a_oof": str(A_CV / f"fold_{fold}/score_vectors.json"),
         })
-        model_hashes[f"head_{detail['index']}.pt"] = head_hash
+        model_hashes[f"head_{detail['index']}/head.pt"] = head_hash
     full_hash = save_head(folder / "full.pt", result["full_head"])
     model_hashes["full.pt"] = full_hash
     evaluation_records = make_records(evaluation, a_fold["evaluation"])

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,9 +11,10 @@ import cb_crossfit_trial as core
 import chain_crossfit_trial as trial
 from baseline import VERTICALS
 from boosting_trial import candidate_indices
+from candidates import Candidate
 from cb_crossfit import row_folds
 from llm_stack_trial import group_hash
-from refusal import N_FEATURES, RejectionModel, reject_scores
+from refusal import N_FEATURES, RejectionModel, make_records, reject_scores
 
 
 def category_metrics(macro, value=0.8):
@@ -332,6 +334,102 @@ class StateTests(unittest.TestCase):
             (root / "fold_0").mkdir()
             with self.assertRaisesRegex(ValueError, "folds already exist"):
                 trial.prepare_cv(root)
+
+
+class SaveFoldTests(unittest.TestCase):
+    def build_case(self):
+        specs = [
+            [("10", 10.0), ("11", 11.0)], [("20", 20.0), ("21", 21.0)], [],
+            [("30", 30.0)], [("40", 40.0)],
+        ]
+        rows = []
+        candidates = []
+        ranges = []
+        for index, pairs in enumerate(specs):
+            start = len(candidates)
+            for text, amount in pairs:
+                candidates.append(Candidate(0, 0, len(text), text, amount))
+            ranges.append((start, len(candidates)))
+            rows.append({
+                "chat_id": f"c{index}", "group": f"g{index}", "vertical": "Goods",
+                "target": pairs[0][0] if pairs else "NONE",
+                "messages": [{"side": False, "text": pairs[0][0] if pairs else ""}],
+            })
+        calibration = SimpleNamespace(rows=rows, candidates=candidates, row_ranges=ranges)
+        evaluation = SimpleNamespace(
+            rows=[{
+                "chat_id": "e0", "group": "eg0", "vertical": "Goods", "target": "50",
+                "messages": [{"side": False, "text": "50"}],
+            }],
+            candidates=[Candidate(0, 0, 2, "50", 50.0), Candidate(0, 0, 2, "51", 51.0)],
+            row_ranges=[(0, 2)],
+        )
+        frame = make_records(calibration, [0.5] * len(candidates))
+        detail = {
+            "index": 0, "holdout_rows": [0, 2], "training_rows": [1, 3, 4],
+            "holdout_candidates": candidate_indices(calibration, [0, 2]),
+            "training_candidates": candidate_indices(calibration, [1, 3, 4]),
+            "folds": [[0, 1], [2]], "models": [object(), object()],
+            "head": RejectionModel(), "oof": [0.1, 0.2, 0.3, 0.4],
+            "training_records": [frame[1], frame[3], frame[4]],
+            "holdout_records": [frame[0], frame[2]],
+            "holdout_scores": [0.5, 0.5], "holdout_probabilities": [0.6, 0.0],
+            "labels": {"rows": 3, "training": 3, "positive": 2, "negative": 1, "none": 0},
+        }
+        result = {
+            "details": [detail], "full_head": RejectionModel(), "frame": frame,
+            "row_probabilities": [0.1, 0.2, 0.0, 0.3, 0.4],
+            "thresholds": dict.fromkeys(VERTICALS, 0.0),
+        }
+        a_fold = {
+            "evaluation": [0.9, 0.2], "fold_sha256": "foldhash",
+            "scores_sha256": "scorehash",
+            "models": {name: "modelhash" for name in trial.A_MODEL_NAMES},
+        }
+        parts = {"fit": [{"group": "fg"}], "calibration": rows, "evaluation": evaluation.rows}
+        control = {"fold_metrics": [{"macro_f1": 0.8}]}
+        return calibration, evaluation, rows, result, a_fold, parts, control
+
+    def test_save_writes_coherent_per_head_metadata_and_models(self):
+        calibration, evaluation, rows, result, a_fold, parts, control = self.build_case()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "cv" / "fold_0"
+            entry, records, texts = trial.save_chain_fold(
+                root, 0, parts, calibration, evaluation, a_fold, result, control)
+            head_folder = root / "head_0"
+            inner = json.loads((head_folder / "inner.json").read_text(encoding="utf-8"))
+            holdout = json.loads((head_folder / "holdout.json").read_text(encoding="utf-8"))
+            saved = json.loads((root / "fold.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(inner["training_rows"], [1, 3, 4])
+            self.assertEqual(inner["holdout_rows"], [0, 2])
+            self.assertEqual(inner["training_candidates"], [2, 3, 4, 5])
+            self.assertEqual(inner["holdout_candidates"], [0, 1])
+            self.assertEqual(inner["folds"], [[0, 1], [2]])
+            self.assertEqual(inner["fold_rows"], [[1, 3], [4]])
+            self.assertEqual(inner["fold_candidates"], [[2, 3, 4], [5]])
+            for key, value in inner["models"].items():
+                path = head_folder / key
+                self.assertTrue(path.exists(), key)
+                self.assertEqual(trial.digest(path), value)
+            self.assertEqual(holdout["records"], [result["frame"][0], result["frame"][2]])
+
+            head_entry = entry["inner"][0]
+            self.assertEqual(head_entry["holdout_group_count"], 2)
+            self.assertEqual(
+                head_entry["holdout_groups_sha256"], group_hash([rows[0], rows[2]]))
+            self.assertEqual(head_entry["training_group_count"], 3)
+            self.assertEqual(
+                head_entry["training_groups_sha256"],
+                group_hash([rows[1], rows[3], rows[4]]))
+            self.assertEqual(head_entry["folds"], [[0, 1], [2]])
+            for key, value in entry["models"].items():
+                path = root / key
+                self.assertTrue(path.exists(), key)
+                self.assertEqual(trial.digest(path), value)
+            self.assertEqual(saved["inner"][0]["fold_candidates"], [[2, 3, 4], [5]])
+            self.assertEqual(texts, ["50"])
+            self.assertEqual(records[0]["chat_id"], "e0")
 
 
 if __name__ == "__main__":
