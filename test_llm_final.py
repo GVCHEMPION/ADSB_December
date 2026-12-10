@@ -25,13 +25,24 @@ def result(macro, values=None):
 
 def fit_artifacts(folder):
     output = Path(folder)
-    (output / "plan.json").write_text("{}", encoding="utf-8")
+    thresholds = dict.fromkeys(VERTICALS, 0.5)
+    state = {"source_sha256": {"llm_final.py": "s"}}
+    (output / "plan.json").write_text(json.dumps({"state": state}), encoding="utf-8")
     (output / "ranker.pt").write_bytes(b"ranker")
     (output / "catboost.pkl").write_bytes(b"catboost")
+    (output / "training.json").write_text("[]", encoding="utf-8")
+    (output / "score_vectors.json").write_text(
+        json.dumps({"thresholds": thresholds}), encoding="utf-8")
+    (output / "split.json").write_text(
+        json.dumps({"thresholds": thresholds}), encoding="utf-8")
     fit_report = {
         "protocol": "llm-final-fit-v1", "phase": "fit_complete", "selected": "catboost",
-        "settings": final.training_settings(), "state": {"source_sha256": {"llm_final.py": "s"}},
-        "thresholds": dict.fromkeys(VERTICALS, 0.5),
+        "settings": final.training_settings(), "state": state, "thresholds": thresholds,
+        "artifact_sha256": {
+            "training.json": digest(output / "training.json"),
+            "score_vectors.json": digest(output / "score_vectors.json"),
+            "split.json": digest(output / "split.json"),
+        },
     }
     return output, fit_report
 
@@ -151,12 +162,31 @@ class ReportGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 final.require_fit_report(output)
 
+    def test_fit_model_map_has_exact_keys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output, fit_report = fit_artifacts(folder)
+            fit_report["plan_sha256"] = digest(output / "plan.json")
+            fit_report["model_sha256"] = {"ranker.pt": digest(output / "ranker.pt")}
+            (output / "fit_report.json").write_text(
+                json.dumps(fit_report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "model hashes"):
+                final.require_fit_report(output)
+            fit_report["model_sha256"] = "bad"
+            (output / "fit_report.json").write_text(
+                json.dumps(fit_report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "model hashes"):
+                final.require_fit_report(output)
+
     def test_passed_report_requires_all_hashes_and_current_annotations(self):
         with tempfile.TemporaryDirectory() as folder:
             output, fit_report = fit_artifacts(folder)
             source = output / "source.py"
             source.write_text("source", encoding="utf-8")
             fit_report["state"]["source_sha256"] = {str(source): digest(source)}
+            plan_path = output / "plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan["state"] = fit_report["state"]
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
             write_fit_report(output, fit_report)
             annotations_dir = Path(folder) / "annotations" / "val"
             annotations_dir.mkdir(parents=True)
@@ -171,6 +201,7 @@ class ReportGuardTests(unittest.TestCase):
                 "fit_plan_sha256": digest(output / "plan.json"),
                 "fit_report_sha256": digest(output / "fit_report.json"),
                 "model_sha256": fit_report["model_sha256"],
+                "thresholds": fit_report["thresholds"],
                 "source_sha256": fit_report["state"]["source_sha256"],
                 "annotation_sha256": annotation_hashes,
                 "val_started_sha256": digest(output / "val_started.json"),
@@ -178,7 +209,13 @@ class ReportGuardTests(unittest.TestCase):
             }
             (output / "val_report.json").write_text(json.dumps(report), encoding="utf-8")
             with patch.object(final, "ANNOTATIONS", Path(folder) / "annotations"):
-                final.require_passed(output)
+                with patch.object(final, "load_context", return_value={}):
+                    with patch.object(final, "check_fit_state"):
+                        final.require_passed(output)
+                source.write_text("changed", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "source changed"):
+                    final.require_passed(output)
+                source.write_text("source", encoding="utf-8")
                 (annotations_dir / "annotations.jsonl").write_text("changed", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "annotation changed"):
                     final.require_passed(output)
@@ -186,6 +223,63 @@ class ReportGuardTests(unittest.TestCase):
             (output / "val_report.json").write_text(json.dumps(report), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "did not pass"):
                 final.require_passed(output)
+
+
+class FrozenStateTests(unittest.TestCase):
+    def files(self, root):
+        paths = {
+            "final_v1": ("model.pt", "report.json", "val_predictions.csv"),
+            "fusion/final": ("ranker.pt", "report.json", "calibration.json",
+                             "val_predictions.csv", "training.json"),
+            "model": ("model.safetensors", "download_manifest.json"),
+            "stack": ("plan.json", "report.json", "audit.json"),
+            "llmcv": ("plan.json",),
+        }
+        result = {"test.csv": root / "test.csv"}
+        for folder, names in paths.items():
+            for name in names:
+                result[f"{folder}/{name}"] = root / folder / name
+        for path in result.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"initial")
+        return result
+
+    def test_reused_sparse_and_legacy_artifacts_are_bound(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = self.files(root)
+            with patch.multiple(
+                    final, FINAL=root / "final_v1", FUSION_FINAL=root / "fusion" / "final",
+                    MODEL=root / "model", STACK=root / "stack", LLM_CV=root / "llmcv",
+                    TEST_INPUT=root / "test.csv"):
+                with patch.object(final, "source_hashes", return_value={}):
+                    with patch.object(final, "freeze_state", return_value={}):
+                        with patch.object(final, "llm_rewrite_state", return_value={}):
+                            with patch.object(final, "read_json", return_value={"state": {}}):
+                                state = final.frozen_state({})
+                                final.check_fit_state(state, {})
+                                sparse = paths["final_v1/model.pt"]
+                                original = sparse.read_bytes()
+                                sparse.write_bytes(b"changed")
+                                with self.assertRaisesRegex(ValueError, "Frozen final LLM"):
+                                    final.check_fit_state(state, {})
+                                sparse.write_bytes(original)
+                                paths["fusion/final/ranker.pt"].write_bytes(b"changed")
+                                with self.assertRaisesRegex(ValueError, "Frozen final LLM"):
+                                    final.check_fit_state(state, {})
+
+    def test_plan_state_mismatch_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output, fit_report = fit_artifacts(folder)
+            write_fit_report(output, fit_report)
+            plan_path = output / "plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan["state"] = {"source_sha256": {"other": "state"}}
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            fit_report["plan_sha256"] = digest(plan_path)
+            (output / "fit_report.json").write_text(json.dumps(fit_report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "plan state"):
+                final.require_fit_report(output)
 
 
 class ValGateTests(unittest.TestCase):

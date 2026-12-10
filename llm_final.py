@@ -44,6 +44,7 @@ WINNER = "catboost"
 V2_FLOOR = 0.8063737379376091
 MAX_DROP = PLAN["validation_category_max_drop"]
 OUTPUT_THRESHOLDS = dict.fromkeys(VERTICALS, 0.5)
+TEST_INPUT = Path("test.csv")
 FIT_FILES = ("plan.json", "fit_report.json", "ranker.pt", "catboost.pkl", "training.json",
              "score_vectors.json", "split.json")
 VAL_FILES = ("val_started.json", "val_report.json", "val_predictions.json")
@@ -77,12 +78,8 @@ def annotation_hashes(directory):
     return {name: digest(directory / name) for name in llm_final_annotations.OUTPUT_FILES}
 
 
-def frozen_state(context):
+def critical_hashes():
     return {
-        "source_sha256": source_hashes(),
-        "context": freeze_state(context),
-        "llm_rewrite": llm_rewrite_state(context),
-        "stack_state": read_json(STACK / "plan.json")["state"],
         "cv_sha256": {
             "artifacts/llm_stack/plan.json": digest(STACK / "plan.json"),
             "artifacts/llm_stack/report.json": digest(STACK / "report.json"),
@@ -95,7 +92,7 @@ def frozen_state(context):
             "artifacts/models/rubert-tiny2/model.safetensors": digest(MODEL / "model.safetensors"),
             "artifacts/models/rubert-tiny2/download_manifest.json": digest(MODEL / "download_manifest.json"),
         },
-        "external_data_sha256": {"test.csv": digest("test.csv")},
+        "external_data_sha256": {str(TEST_INPUT): digest(TEST_INPUT)},
         "reference_sha256": {
             "artifacts/fusion/final/report.json": digest(FUSION_FINAL / "report.json"),
             "artifacts/fusion/final/calibration.json": digest(FUSION_FINAL / "calibration.json"),
@@ -104,6 +101,16 @@ def frozen_state(context):
             "artifacts/final_v1/report.json": digest(FINAL / "report.json"),
             "artifacts/final_v1/val_predictions.csv": digest(FINAL / "val_predictions.csv"),
         },
+    }
+
+
+def frozen_state(context):
+    return {
+        "source_sha256": source_hashes(),
+        "context": freeze_state(context),
+        "llm_rewrite": llm_rewrite_state(context),
+        "stack_state": read_json(STACK / "plan.json")["state"],
+        **critical_hashes(),
     }
 
 
@@ -154,6 +161,8 @@ def require_fit_report(output=OUTPUT):
         raise ValueError("final LLM fit report differs")
     if fit_report.get("plan_sha256") != digest(output / "plan.json"):
         raise ValueError("final LLM fit plan hash differs")
+    if plan.get("state") != fit_report.get("state"):
+        raise ValueError("final LLM fit plan state differs")
     if fit_report.get("settings") != training_settings():
         raise ValueError("final LLM fit settings differ")
     if not isinstance(fit_report.get("state"), dict):
@@ -161,19 +170,34 @@ def require_fit_report(output=OUTPUT):
     if not isinstance(fit_report.get("thresholds"), dict):
         raise ValueError("final LLM fit thresholds are missing")
     hashes = fit_report.get("model_sha256")
-    if not isinstance(hashes, dict) or not hashes:
+    if not isinstance(hashes, dict) or set(hashes) != {"ranker.pt", "catboost.pkl"}:
         raise ValueError("final LLM fit model hashes are missing")
     for name, sha in hashes.items():
         if not isinstance(name, str) or not isinstance(sha, str):
             raise ValueError("final LLM fit model hashes are invalid")
         if digest(output / name) != sha:
             raise ValueError("final LLM fit model artifact changed")
+    artifacts = fit_report.get("artifact_sha256")
+    if not isinstance(artifacts, dict) or set(artifacts) != {
+            "training.json", "score_vectors.json", "split.json"}:
+        raise ValueError("final LLM fit artifact hashes are missing")
+    for name, sha in artifacts.items():
+        if not isinstance(name, str) or not isinstance(sha, str):
+            raise ValueError("final LLM fit artifact hashes are invalid")
+        if digest(output / name) != sha:
+            raise ValueError("final LLM fit artifact changed")
+    scores = read_json(output / "score_vectors.json")
+    split = read_json(output / "split.json")
+    if (fit_report["thresholds"] != scores.get("thresholds")
+            or fit_report["thresholds"] != split.get("thresholds")):
+        raise ValueError("final LLM fit thresholds differ from saved calibration")
     return fit_report, plan
 
 
-def require_passed(output=OUTPUT):
+def require_passed(output=OUTPUT, report_path=None):
     output = Path(output)
-    report = read_json(output / "val_report.json")
+    path = Path(report_path) if report_path is not None else output / "val_report.json"
+    report = read_json(path)
     if report.get("phase") != "val_evaluated" or report.get("selected") != WINNER:
         raise ValueError("final LLM validation report differs")
     if report.get("passed") is not True:
@@ -185,6 +209,13 @@ def require_passed(output=OUTPUT):
         raise ValueError("final LLM validation fit hash differs")
     if report.get("model_sha256") != fit_report["model_sha256"]:
         raise ValueError("final LLM validation model hashes differ")
+    if report.get("thresholds") != fit_report["thresholds"]:
+        raise ValueError("final LLM validation thresholds differ")
+    scores = read_json(output / "score_vectors.json")
+    split = read_json(output / "split.json")
+    if (report["thresholds"] != scores.get("thresholds")
+            or report["thresholds"] != split.get("thresholds")):
+        raise ValueError("final LLM validation thresholds differ from saved calibration")
     sources = report.get("source_sha256")
     if not isinstance(sources, dict) or not sources:
         raise ValueError("final LLM validation source hashes are missing")
@@ -203,6 +234,8 @@ def require_passed(output=OUTPUT):
     for name, sha in annotations.items():
         if digest(ANNOTATIONS / "val" / name) != sha:
             raise ValueError("final LLM validation annotation changed")
+    context = load_context()
+    check_fit_state(fit_report["state"], context)
     return report
 
 
@@ -391,6 +424,7 @@ def fit(output=OUTPUT):
         "history": history,
         "scope": "frozen final models; no validation or test rows read during fit",
     }
+    check_fit_state(state, context)
     exclusive_write(output / "fit_report.json", fit_report)
     return fit_report
 
@@ -444,6 +478,7 @@ def val(output=OUTPUT):
         raise ValueError("V2 validation reproduction differs")
     if prior_texts != cached_predictions(FUSION_FINAL / "val_predictions.csv", prior_records):
         raise ValueError("Cached v2 validation predictions differ")
+    check_fit_state(fit_report["state"], context)
     val_sparse, val_legacy, val_llm = build_views(
         rows, tokenizer, old_tokenizer, annotations)
     base_scores, legacy_scores, llm_scores = score_views(
@@ -464,6 +499,7 @@ def val(output=OUTPUT):
         "source_sha256": [[row["chat_id"], source_sha256(row)] for row in rows],
         "annotation_sha256": annotation_hashes(ANNOTATIONS / "val"),
     }
+    check_fit_state(fit_report["state"], context)
     exclusive_write(output / "val_predictions.json", frozen)
     result = metrics(records, texts)
     passed = validation_passed(result, prior)
@@ -481,6 +517,7 @@ def val(output=OUTPUT):
         "reproduced_predictions_sha256": digest(FUSION_FINAL / "val_predictions.csv"),
         "scope": "exactly one validation evaluation; frozen models; no tuning",
     }
+    check_fit_state(fit_report["state"], context)
     exclusive_write(output / "val_report.json", report)
     return report
 
@@ -503,18 +540,21 @@ def submission(output=OUTPUT, candidate=CANDIDATE):
     candidate = Path(candidate)
     report = require_passed(output)
     fit_report, _ = require_fit_report(output)
+    context = load_context()
+    check_fit_state(fit_report["state"], context)
     answer = candidate / "answer.csv"
     report_path = candidate / "candidate_report.json"
     if answer.exists() or report_path.exists():
         raise ValueError("submission candidate already exists")
-    test_sha = fit_report["state"]["external_data_sha256"]["test.csv"]
-    if digest("test.csv") != test_sha:
+    test_sha = fit_report["state"]["external_data_sha256"][str(TEST_INPUT)]
+    if digest(TEST_INPUT) != test_sha:
         raise ValueError("test input changed after fit")
     rows, annotations = llm_final_annotations.load_external_annotations("test")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     sparse, old_tokenizer, old_model = load_final_models(device)
     tokenizer, model = load_llm_ranker(output, device)
     estimator = load_catboost(output, fit_report)
+    check_fit_state(fit_report["state"], context)
     test_sparse, test_legacy, test_llm = build_views(
         rows, tokenizer, old_tokenizer, annotations)
     base_scores, legacy_scores, llm_scores = score_views(
@@ -526,11 +566,13 @@ def submission(output=OUTPUT, candidate=CANDIDATE):
     records = make_records(test_sparse, cat_scores)
     texts, _ = apply_policy(records, None, fit_report["thresholds"])
     check_identity(rows, test_sparse, records, texts)
+    check_fit_state(fit_report["state"], context)
     candidate.mkdir(parents=True, exist_ok=True)
     write_predictions(
         answer, [(record, 1.0, text) for record, text in zip(records, texts)],
         OUTPUT_THRESHOLDS)
-    validation = validate("test.csv", answer)
+    validation = validate(str(TEST_INPUT), answer)
+    check_fit_state(fit_report["state"], context)
     exclusive_write(candidate / "scores.json", {
         "order": [row["chat_id"] for row in rows],
         "base": base_scores, "legacy": legacy_scores, "llm": llm_scores,
@@ -551,12 +593,13 @@ def submission(output=OUTPUT, candidate=CANDIDATE):
         "model_sha256": fit_report["model_sha256"],
         "source_sha256": report["source_sha256"],
         "annotation_sha256": annotation_hashes(ANNOTATIONS / "test"),
-        "test_input_sha256": fit_report["state"]["external_data_sha256"]["test.csv"],
+        "test_input_sha256": fit_report["state"]["external_data_sha256"][str(TEST_INPUT)],
         "scores_sha256": digest(candidate / "scores.json"),
         "records_sha256": digest(candidate / "records.json"),
         "predictions_sha256": digest(candidate / "predictions.json"),
         "scope": "local candidate file only; no upload",
     }
+    check_fit_state(fit_report["state"], context)
     exclusive_write(report_path, candidate_report)
     return candidate_report
 

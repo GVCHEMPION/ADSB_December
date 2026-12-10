@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import llm_final
 import llm_final_annotations as annotations
 from baseline import fingerprint
 from llm_pilot import digest
@@ -101,7 +102,18 @@ class ExternalMetadataTests(unittest.TestCase):
                                     annotations.check_external_state(tampered, "val", rows)
 
 
+class DelegationTests(unittest.TestCase):
+    def test_strict_gate_delegates_to_the_shared_final_guard(self):
+        with patch.object(llm_final, "require_passed", return_value={}) as gate:
+            annotations._strict_passed_gate(Path("fit"), Path("report.json"))
+        gate.assert_called_once_with(Path("fit"), report_path=Path("report.json"))
+
+
 class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = patch.object(annotations, "_strict_passed_gate").start()
+        self.addCleanup(patch.stopall)
+
     def report(self, fit_directory):
         fit_directory = Path(fit_directory)
         (fit_directory / "plan.json").write_text("{}", encoding="utf-8")
@@ -152,6 +164,25 @@ class GateTests(unittest.TestCase):
             path.write_text(json.dumps(report), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "model hashes"):
                 annotations.require_passed_report(path, folder)
+
+    def test_strict_gate_failure_blocks_before_test_loader(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = self.report(folder)
+            path = Path(folder) / "val_report.json"
+            path.write_text(json.dumps(report), encoding="utf-8")
+            self.gate.side_effect = ValueError("frozen state changed")
+            with patch.object(annotations, "load_rows",
+                              side_effect=AssertionError("test rows were read")):
+                with self.assertRaisesRegex(ValueError, "frozen state changed"):
+                    annotations.load_external_rows("test", path, folder)
+
+    def test_strict_gate_is_called_with_the_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = self.report(folder)
+            path = Path(folder) / "val_report.json"
+            path.write_text(json.dumps(report), encoding="utf-8")
+            annotations.require_passed_report(path, folder)
+        self.gate.assert_called_once_with(Path(folder), path)
 
     def test_tampered_model_hash_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

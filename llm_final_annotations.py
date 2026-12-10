@@ -109,6 +109,11 @@ def check_external_state(external, split, rows):
     verify_runtime_unchanged(actual)
 
 
+def _strict_passed_gate(fit_directory, report_path):
+    from llm_final import require_passed
+    return require_passed(fit_directory, report_path=report_path)
+
+
 def require_passed_report(path=None, fit_directory=FIT):
     path = Path(FIT / "val_report.json") if path is None else Path(path)
     fit_directory = Path(fit_directory)
@@ -147,6 +152,7 @@ def require_passed_report(path=None, fit_directory=FIT):
             raise ValueError(f"validation report {key} is missing")
         if any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()):
             raise ValueError(f"validation report {key} is invalid")
+    _strict_passed_gate(fit_directory, path)
     return report
 
 
