@@ -161,3 +161,43 @@ GPU внутри процесса недоступен.
 Фиксированный CPU CV запущен:
 `artifacts/cpu_hypotheses_setup/cue_cv.log`.
 Код и протокол во время прогона не меняются.
+
+## Результат C
+
+CPU CV завершён с exit 0 за 98.91 секунды.
+
+| Train CV | Macro-F1 | Goods | Realty | Services | Transport |
+|---|---:|---:|---:|---:|---:|
+| Контроль v4 | 0.844251584 | 0.909326425 | 0.859874954 | 0.696095076 | 0.911709880 |
+| Lexical cues | 0.842631477 | 0.904540764 | 0.859609610 | 0.695652174 | 0.910723361 |
+
+Дельта macro **−0.0016201066950870535**,
+99% интервал **[−0.0069373223799286945; +0.003454693647809306]**.
+Три folds улучшились, но pooled macro ниже контроля.
+Главный допуск не пройден; val/test не используются.
+
+Независимый reload-аудит на CPU проверил все 50 CatBoost и 20 head,
+точно воспроизвёл body/head OOF, fit-only mean/std,
+пороги, evaluation scores, прогнозы, метрики, интервал и допуски.
+Services: false price 148, false NONE 116, wrong price 43,
+correct price 400. В контроле соответственно 161/101/48/410.
+Меньшее число ложных цен сопровождается потерей верных цен.
+
+Отчёт: `artifacts/cue_refinement/cv/report.json`.
+Аудит: `artifacts/cue_refinement/cv/audit.json`.
+Лог аудита: `artifacts/cpu_hypotheses_setup/cue_audit.log`, exit 0.
+Энкодеры не загружались и не выполнялись.
+
+## Проверки H и сведение
+
+Обе реализации сведены. Полный suite: **612 тестов, OK**, exit 0,
+с `CUDA_VISIBLE_DEVICES=-1`.
+Проверки комментариев и diff прошли.
+Лог: `artifacts/cpu_hypotheses_setup/tests.log`.
+Head-runner до создания плана проверяет CPU-only режим.
+CLI и отчёты показывают macro и четыре категории.
+
+Фиксированный H CPU CV запущен:
+`artifacts/cpu_hypotheses_setup/semantic_head_cv.log`.
+Он независимо воспроизводит все 50 старых body-моделей перед использованием
+их оценок; обучаются только 20 новых линейных head.
