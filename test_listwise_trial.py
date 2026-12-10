@@ -85,12 +85,28 @@ class StateTests(unittest.TestCase):
             self.assertEqual(state["base"], 1)
             self.assertEqual(state["listwise_source_sha256"], {"listwise": "a"})
             self.assertEqual(state["reserve_common_sha256"], {"reserve": "b"})
+            self.assertEqual(
+                state["chain_final_source_sha256"],
+                {"chain_final.py": "model", "test_chain_final.py": "model"})
             self.assertEqual(state["control_bindings"], {"plan.json": "sha"})
             self.assertEqual(state["model_weights_sha256"], "model")
             trial.check_cv_state(state, {}, {}, control)
             changed = {"bindings": {"plan.json": "other"}}
             with self.assertRaises(ValueError):
                 trial.check_cv_state(state, {}, {}, changed)
+
+    def test_state_extension_detects_chain_final_dependency_change(self):
+        control = {"bindings": {}}
+        with patch.object(trial, "chain_cv_state", side_effect=lambda *args: {}), patch.object(
+                trial, "source_hashes", return_value={}), patch.object(
+                trial, "reserve_hashes", return_value={}), patch.object(
+                trial, "digest", return_value="model"):
+            state = trial.cv_state({}, {}, control)
+            self.assertIn("chain_final.py", state["chain_final_source_sha256"])
+            with patch.object(trial, "chain_final_hashes",
+                              return_value={"chain_final.py": "changed"}):
+                with self.assertRaises(ValueError):
+                    trial.check_cv_state(state, {}, {}, control)
 
     def test_state_extension_detects_new_code_hash(self):
         control = {"bindings": {}}

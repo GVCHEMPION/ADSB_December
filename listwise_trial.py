@@ -45,6 +45,7 @@ LISTWISE_SOURCES = (
     "test_listwise_encoder.py", "test_listwise_trial.py",
 )
 RESERVE_SOURCES = ("reserve_common.py", "test_reserve_common.py")
+CHAIN_FINAL_SOURCES = ("chain_final.py", "test_chain_final.py")
 LISTWISE_SETTINGS = {
     "epochs": SETTINGS["epochs"], "max_length": SETTINGS["max_length"],
     "encoder_lr": SETTINGS["encoder_lr"], "head_lr": SETTINGS["head_lr"],
@@ -86,10 +87,15 @@ def reserve_hashes():
     return {path: digest(path) for path in RESERVE_SOURCES}
 
 
+def chain_final_hashes():
+    return {path: digest(path) for path in CHAIN_FINAL_SOURCES}
+
+
 def cv_state(context, reference_plan, control):
     state = chain_cv_state(context, reference_plan)
     state["listwise_source_sha256"] = source_hashes()
     state["reserve_common_sha256"] = reserve_hashes()
+    state["chain_final_source_sha256"] = chain_final_hashes()
     state["control_bindings"] = dict(control["bindings"])
     state["model_manifest_sha256"] = digest(ENCODER_MODEL / "download_manifest.json")
     state["model_weights_sha256"] = digest(ENCODER_MODEL / "model.safetensors")
