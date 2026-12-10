@@ -208,3 +208,21 @@ Preflight этапа A воспроизвёл v3 CV, проверил текущ
 хеш третьей отправки, отчёт платформы и все старые источники/кэши.
 Доказательства: `artifacts/cb_crossfit_setup/reference_preflight.{json,log}`,
 exit 0. Новых моделей при preflight не обучалось.
+
+После сведения реализации A прошли 416 тестов,
+`check_no_comments.py` и `git diff --check`, exit 0.
+Лог: `artifacts/cb_crossfit_setup/tests.log`.
+На реальных calibration всех пяти folds проверены три внутренних
+split: каждая строка и кандидат ровно один раз в holdout,
+внутренние группы не пересекаются с внешними fit/evaluation.
+Доказательства: `artifacts/cb_crossfit_setup/split_preflight.{json,log}`,
+exit 0.
+
+Команда A:
+
+```powershell
+.venv\Scripts\python.exe cb_crossfit_trial.py
+```
+
+Артефакты CV: `artifacts/cb_crossfit/cv/`.
+Лог: `artifacts/cb_crossfit_setup/cv_run.log`.
