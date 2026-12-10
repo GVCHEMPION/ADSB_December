@@ -188,3 +188,28 @@ Services содержит 4349 диалогов, 559 положительных 
 false price при gold NONE, false NONE и wrong price,
 по каждому внешнему fold и суммарно.
 Эти диагностические разрезы не заменяют основной предзарегистрированный допуск.
+
+## Проверки перед реальным CV
+
+Оба писателя сведены в родительскую ветку.
+Исправлены runtime-граница row indices/records во внутренних base fitters
+и provenance-привязки импортированного `chain_final.py` и файлов контроля.
+Параметры, folds и обучающие протоколы не менялись.
+
+Полный suite: **553 теста, OK**, exit 0.
+Проверки комментариев и diff прошли.
+Логи: `artifacts/reserve_setup/tests.log`,
+`listwise_focused.log`, `nested_focused.log`.
+Реальный input preflight всех пяти folds:
+`artifacts/reserve_setup/input_preflight.{json,log}`, exit 0.
+
+На локальной модели выполнен forward/backward самого большого
+диалога fold 0: 62 кандидата, вход 62×220, CUDA.
+Loss и градиенты конечны, optimizer step не выполнялся,
+сохранённые веса не менялись.
+Доказательства: `artifacts/reserve_setup/listwise_model_smoke.{json,log}`, exit 0.
+
+Порядок GPU-прогонов: сначала listwise, затем nested OOF.
+Одновременно работает один обучающий процесс.
+Независимый read-only code review выполняется рядом с основным прогоном.
+При обнаружении ошибки результаты затронутого прогона не принимаются.
