@@ -213,3 +213,25 @@ Loss и градиенты конечны, optimizer step не выполнял�
 Одновременно работает один обучающий процесс.
 Независимый read-only code review выполняется рядом с основным прогоном.
 При обнаружении ошибки результаты затронутого прогона не принимаются.
+
+Независимый review завершён для обеих реализаций.
+У listwise замечены только риски будущего изменения конфигурации:
+NONE=0, learning rates, weight decay и clip заданы литералами.
+Для единственного фиксированного эксперимента эти значения совпадают
+с зарегистрированными settings; проверка и ручной просмотр пройдены.
+Параметризация во время прогона не добавляется.
+Лог: `artifacts/reserve_setup/listwise_fixed_settings_check.log`, exit 0.
+
+У nested артефакта явно добавлены row_ranges между row-level order
+и candidate-level vectors. Обучение и порядок кандидатов не менялись.
+После этого узкого изменения повторены все 23 nested focused-теста,
+exit 0; не затронутая часть полного suite повторно не запускалась.
+Лог: `artifacts/reserve_setup/nested_focused_after_metadata.log`.
+
+Первый listwise-прогон прерван лимитом фоновой shell-команды 120 секунд,
+exit 143. Завершённого pooled report нет; результаты не использовались
+для выбора параметров. Процесс проверен как завершённый.
+Артефакты сохранены в `artifacts/listwise_interrupted_timeout_01/`.
+Повторяется тот же код, seed и протокол с лимитом shell 3600 секунд.
+Лог повтора: `artifacts/reserve_setup/listwise_cv_restarted.log`.
+Диагностика: `artifacts/reserve_setup/listwise_interruption.json`.
