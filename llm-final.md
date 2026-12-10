@@ -198,3 +198,26 @@ exit 0. Метрика нового кандидата на val ещё не сч
 ```
 
 Лог: `artifacts/llm_final_setup/fit.log`.
+
+### Финальное обучение проверено
+
+Fit завершён с exit 0.
+Энкодер обучен на 16 880 fit + control диалогах.
+CatBoost обучен на 1490 stack-fit диалогах / 2405 кандидатах,
+пороги выбраны по 1489 threshold-tune диалогам / 2409 кандидатам.
+Все три набора групп не пересекаются.
+
+Независимо восстановлены split indices и group hashes.
+Прежние sparse/legacy tune scores совпали с отдельным preflight.
+После загрузки сохранённого CatBoost все вероятности совпали точно.
+Пороги заново восстановлены исключительно из threshold-tune.
+Модели, входы, исходники и обе прежние отправки сохранили хеши.
+Доказательства: `artifacts/llm_final_setup/fit_audit.{json,log}`, exit 0.
+
+Команда единственной val-оценки:
+
+```powershell
+.venv\Scripts\python.exe llm_final.py val
+```
+
+Лог: `artifacts/llm_final_setup/val.log`.
