@@ -121,6 +121,12 @@ def check_cv_state(state, context, reference_plan):
         raise ValueError("Frozen semantic input or source state changed")
 
 
+def check_cpu_only():
+    if torch.cuda.is_available():
+        raise RuntimeError(
+            "Semantic head CV is CPU-only; set CUDA_VISIBLE_DEVICES=-1 before running")
+
+
 def prepare_cv(cv_root):
     cv_root = Path(cv_root)
     if (cv_root / "report.json").exists():
@@ -591,6 +597,7 @@ def run_fold(context, cache, annotations, fold, cv_root, control, a_documents):
 
 def cv(output=OUTPUT):
     cv_root = Path(output) / "cv"
+    check_cpu_only()
     prepare_cv(cv_root)
     torch.set_num_threads(4)
     started = time.monotonic()
@@ -621,7 +628,8 @@ def cv(output=OUTPUT):
         records.extend(evaluation_records)
         texts.extend(evaluation_texts)
         check_cv_state(state, context, reference_plan)
-        print(json.dumps({"fold": fold, "macro_f1": entry["metrics"]["macro_f1"]}), flush=True)
+        print(json.dumps({
+            "fold": fold, "metric_line": metric_line(entry["metrics"])}), flush=True)
     summary = summarize(records, texts, control, folds, VARIANT)
     report = build_report(started, folds, summary, control, state)
     if tuple(report) != REPORT_KEYS:
@@ -630,7 +638,8 @@ def cv(output=OUTPUT):
     check_cv_state(state, context, reference_plan)
     print(json.dumps({
         "passed": report["passed"], "winner": report["winner"],
-        "gates": report["gates"], "elapsed_seconds": report["elapsed_seconds"],
+        "metric_line": report["metric_line"], "gates": report["gates"],
+        "elapsed_seconds": report["elapsed_seconds"],
     }), flush=True)
     return report
 

@@ -230,6 +230,23 @@ class ConstantTests(unittest.TestCase):
                 hashes["artifacts/chain_crossfit/cv/fold_0/head_0/inner.json"])
 
 
+class GuardTests(unittest.TestCase):
+    def test_cpu_only_guard(self):
+        with patch.object(torch.cuda, "is_available", return_value=True):
+            with self.assertRaises(RuntimeError):
+                trial.check_cpu_only()
+        with patch.object(torch.cuda, "is_available", return_value=False):
+            self.assertIsNone(trial.check_cpu_only())
+
+    def test_cv_rejects_cuda_before_prepare(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                torch.cuda, "is_available", return_value=True), patch.object(
+                trial, "prepare_cv") as prepare:
+            with self.assertRaises(RuntimeError):
+                trial.cv(Path(folder))
+            prepare.assert_not_called()
+
+
 class ReplayTests(unittest.TestCase):
     def test_inner_head_replay_closes_saved_vectors(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -449,6 +466,9 @@ class SaveTests(unittest.TestCase):
             self.assertEqual(entry["replay"]["new_head_models"], 4)
             self.assertEqual(entry["thresholds"], thresholds)
             self.assertEqual(entry["services_errors"]["rows"], 1)
+            self.assertEqual(entry["metric_line"]["macro_f1"],
+                             entry["metrics"]["macro_f1"])
+            self.assertEqual(set(entry["metric_line"]), {"macro_f1", *VERTICALS})
             self.assertEqual(entry["models"]["full.pt"], digest(out / "full.pt"))
             self.assertEqual(texts, predictions(records, full_payload["probabilities"],
                                                 thresholds))
