@@ -221,3 +221,55 @@ CatBoost обучен на 1490 stack-fit диалогах / 2405 кандида
 ```
 
 Лог: `artifacts/llm_final_setup/val.log`.
+
+## Val: допуск пройден
+
+Единственная оценка завершилась с exit 0.
+Macro-F1: `0.8408875805844838` против v2 `0.8063737379376091`.
+Прирост — `+0.034513842646874626`.
+
+| Категория | V2 F1 | CatBoost F1 |
+|---|---:|---:|
+| Goods | 0.905363 | 0.910828 |
+| Transport | 0.911340 | 0.914483 |
+| Realty | 0.816199 | 0.831169 |
+| Services | 0.592593 | 0.707071 |
+
+Все четыре категории улучшились.
+Services содержит только 47 положительных ответов;
+малый объём остаётся ограничением оценки.
+Исправлены 52 ответа v2, испорчены 44.
+
+Независимый аудит восстановил все CatBoost-вероятности после загрузки
+сохранённой модели, прогнозы, метрики, исходный v2 и условия допуска.
+Смена target не меняет ни одного признака.
+Проверены source-span, frozen state и обе прежние отправки.
+Повторная val-оценка блокируется.
+Метрики аудита пересчитаны по тому же замороженному прогнозу;
+новая конфигурация на val не проверялась.
+Доказательства: `artifacts/llm_final_setup/val_audit.{json,log}`, exit 0.
+Исходный immutable-отчёт: `artifacts/llm_final/val_report.json`.
+
+## Подготовка test после допуска
+
+Строгий gate подтверждён до загрузки test.
+В test 3349 строк: 1402 без кандидатов, 11 сверх лимита,
+1936 запросов до проверки prompt-бюджета.
+Target и payload удалены из входов генератора.
+Preflight: `artifacts/llm_final_setup/test_source_preflight.{json,log}`,
+exit 0.
+
+Обнаружены два fingerprint-дубля test с очищенным train
+и один с val. Это ограничение качества исходного разделения.
+Поиск ответов по меткам этих дублей не применяется.
+Обучение, модель и пороги после val не меняются.
+
+Команда генерации test-аннотаций:
+
+```powershell
+$env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
+.venv\Scripts\python.exe llm_final_annotations.py --split test --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+```
+
+Лог: `artifacts/llm_final_setup/test_generation.log`.
+На этом этапе платформенная попытка ещё не расходуется.
