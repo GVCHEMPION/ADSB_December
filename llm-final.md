@@ -132,3 +132,45 @@ exit 0. Новый кандидат на val при этом не оценива
 совпадение container/image с manifest, read-only mounts,
 localhost-only endpoint и 401 без ключа:
 `artifacts/llm_final_setup/runtime_preflight.json`.
+
+### Состояние перед запуском
+
+Реализация сведена в `dev_llm_final`; guard-исправления — `b1ede6b`.
+Focused-проверки специалиста: 33 теста, exit 0.
+Независимый read-only review после исправлений не выявил проблем.
+Реальная генерация val, финальный fit и val-оценка ещё не запускались.
+
+Запуск полного suite через инструмент команд не получил подтверждённого
+завершения: `opencode-pty request timed out`.
+Последующие диагностические команды получили ту же ошибку.
+`artifacts/llm_final_setup/tests.log` на момент проверки пуст.
+Это сбой исполнения команд; результат suite неизвестен.
+Не запускать второй экземпляр suite без проверки состояния первого.
+После восстановления инструмента нужны подтверждённые exit status
+полного suite, `check_no_comments.py` и `git diff --check`.
+После этого можно запускать согласованную генерацию val-аннотаций.
+Val/test-прогнозов и новых загрузок нет.
+
+### Восстановление инструмента команд
+
+После перезапуска сервиса команды снова выполняются.
+Сохранённый полный suite завершён: 385 тестов, OK, 61.998 секунды.
+Лог: `artifacts/llm_final_setup/tests.log`.
+Код возврата исходного shell-вызова потерян при PTY timeout;
+повторный полный suite не выполнялся.
+Активных процессов этого тестового прогона при проверке не обнаружено.
+
+После восстановления повторно выполнены 33 focused-теста, exit 0,
+`check_no_comments.py`, exit 0, и `git diff --check`, exit 0.
+Логи: `artifacts/llm_final_setup/focused_after_restart.log`,
+`comment_check.log`.
+Исходники после review и тестов не менялись.
+
+Команда генерации val:
+
+```powershell
+$env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
+.venv\Scripts\python.exe llm_final_annotations.py --split val --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+```
+
+Лог: `artifacts/llm_final_setup/val_generation.log`.
