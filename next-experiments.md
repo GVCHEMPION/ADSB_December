@@ -249,3 +249,34 @@ OOF-only пороги, метрики, интервал и все критери
 Val/test и платформенные попытки не затрагивались.
 
 Активируется предварительно описанный этап B.
+
+### Проверки B до обучения
+
+После первоначального сведения прошёл полный suite: 457 тестов, exit 0.
+На реальном preflight затем найдено переполнение при суммировании
+`np.int8` в metadata guard: 724 положительные метки превращались в −44.
+Ошибка исправлена нормализацией каждого слагаемого в Python int;
+модель, признаки и протокол не менялись.
+Добавлены два регрессионных теста.
+
+После узкого исправления прошли все 43 focused-теста B, exit 0,
+`check_no_comments.py` и `git diff --check`, exit 0.
+Не затронутая часть полного suite повторно не запускалась.
+Проверены реальные входы всех folds: 9858 head-training строк,
+5835 с кандидатами, 3138 положительных и 2697 отрицательных меток.
+Все внутренние training split содержат оба класса.
+Группы head, исходного CB fit и внешнего evaluation не пересекаются.
+17 признаков не зависят от target; raw records совпадают с v3.
+
+Логи: `artifacts/decision_head_setup/tests.log`,
+`focused_after_fix.log`, `input_preflight.{json,log}`.
+Исходная ошибка сохранена в `input_preflight_failed.log`.
+
+Команда B:
+
+```powershell
+.venv\Scripts\python.exe decision_trial.py
+```
+
+Артефакты: `artifacts/decision_head/cv/`.
+Лог: `artifacts/decision_head_setup/cv_run.log`.
