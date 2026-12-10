@@ -195,6 +195,7 @@ def save_base_artifacts(folder, result):
     data = result["data"]
     exclusive_write(folder / "scores.json", {
         "order": [row["chat_id"] for row in data.rows],
+        "row_ranges": [list(pair) for pair in data.row_ranges],
         "scores": result["oof"],
         "candidates": len(data.candidates),
     })
