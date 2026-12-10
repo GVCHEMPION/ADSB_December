@@ -148,17 +148,32 @@ class ArtifactTests(unittest.TestCase):
                 self.assertTrue((folder / f"{name}_1.pt").exists())
             scores = json.loads((folder / "scores.json").read_text(encoding="utf-8"))
             metadata = json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
-            self.assertEqual(scores["order"], [row["chat_id"] for row in rows])
-            self.assertEqual(len(scores["scores"]["sparse"]), scores["candidates"])
             self.assertEqual(metadata["rows"], 8)
             self.assertEqual(metadata["candidates"], len(result["data"].candidates))
             self.assertEqual(metadata["matrix_shape"], list(result["matrix"].shape))
             self.assertEqual(metadata["matrix_sha256"], result["matrix_sha256"])
+            self.assertEqual(scores["order"], [row["chat_id"] for row in rows])
+            self.assertEqual(scores["row_ranges"],
+                             [list(pair) for pair in result["data"].row_ranges])
+            self.assertEqual(len(scores["row_ranges"]), len(rows))
+            self.assertEqual(sum(end - start for start, end in scores["row_ranges"]),
+                             scores["candidates"])
+            self.assertEqual(scores["row_ranges"][-1][1], scores["candidates"])
+            for name in base.MODELS:
+                self.assertEqual(len(scores["scores"][name]), scores["candidates"])
+                self.assertNotEqual(len(scores["scores"][name]), len(scores["row_ranges"]))
+                for start, end in scores["row_ranges"]:
+                    self.assertGreaterEqual(start, 0)
+                    self.assertLessEqual(start, end)
+                    self.assertLessEqual(end, len(scores["scores"][name]))
+            self.assertEqual(len(scores["scores"]["sparse"]), scores["candidates"])
             zero_row = next(row for row in rows if row["chat_id"] == "f2")
             zero_start, zero_end = result["data"].row_ranges[rows.index(zero_row)]
+            self.assertEqual(scores["row_ranges"][rows.index(zero_row)], [zero_start, zero_end])
             self.assertEqual(zero_start, zero_end)
             multi_start, multi_end = result["data"].row_ranges[4]
             self.assertGreater(multi_end - multi_start, 1)
+            self.assertEqual(scores["row_ranges"][4], [multi_start, multi_end])
             saved = __import__("torch").load(folder / "sparse_0.pt", weights_only=False)
             self.assertEqual(saved["fit"], [
                 rows[index]["chat_id"] for index in result["entries"]["sparse"][0]["training_rows"]
