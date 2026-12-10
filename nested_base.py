@@ -69,7 +69,8 @@ def inner_fold_scores(data, folds, fit):
         training_groups = {data.rows[index]["group"] for index in training}
         if holdout_groups & training_groups:
             raise ValueError("Nested base training and holdout groups overlap")
-        scores, model = fit(training, holdout)
+        scores, model = fit(
+            [data.rows[index] for index in training], [data.rows[index] for index in holdout])
         values = check_scores(scores, len(holdout_indices), f"nested base holdout {number}")
         for index, value in zip(holdout_indices, values):
             if oof[index] is not None:

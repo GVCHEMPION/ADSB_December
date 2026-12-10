@@ -2,9 +2,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import torch
 
 import nested_base as base
-from baseline import Encoded
+from baseline import Encoded, Model
 from boosting_trial import candidate_indices
 from cb_crossfit import row_folds
 from llm_stack import LLM_DIM
@@ -47,12 +50,12 @@ def make_rows():
     ]
 
 
-def fake_fitter(rows, calls, value=0.25):
+def fake_fitter(calls, value=0.25):
     def fit(training, holdout):
-        calls.append(([rows[index]["chat_id"] for index in training],
-                      [rows[index]["chat_id"] for index in holdout]))
-        count = len(Encoded([rows[index] for index in holdout]).candidates)
-        return [value] * count, {"fit": [rows[index]["chat_id"] for index in training]}
+        calls.append(([row["chat_id"] for row in training],
+                      [row["chat_id"] for row in holdout]))
+        count = len(Encoded(holdout).candidates)
+        return [value] * count, {"fit": [row["chat_id"] for row in training]}
     return fit
 
 
@@ -78,7 +81,7 @@ class FoldTests(unittest.TestCase):
     def test_overlapping_holdouts_are_rejected(self):
         rows = make_rows()
         data = Encoded(rows)
-        fit = fake_fitter(rows, [])
+        fit = fake_fitter([])
         with self.assertRaisesRegex(ValueError, "groups overlap"):
             base.inner_fold_scores(data, [[0, 1], [1, 2]], fit)
 
@@ -92,7 +95,7 @@ class OofTests(unittest.TestCase):
         rows = make_rows()
         folds = base.fold_rows(rows)
         calls = {name: [] for name in base.MODELS}
-        fitters = {name: fake_fitter(rows, calls[name]) for name in base.MODELS}
+        fitters = {name: fake_fitter(calls[name]) for name in base.MODELS}
         result = base.base_oof(rows, {}, outer_fold=2, fitters=fitters)
         self.assertEqual(result["seed"], base.SEED + 2)
         self.assertEqual(len(result["data"].candidates), len(result["matrix"]))
@@ -134,7 +137,7 @@ class ArtifactTests(unittest.TestCase):
         rows = make_rows()
         folds = base.fold_rows(rows)
         fitters = {
-            name: fake_fitter(rows, [], value=0.4) for name in base.MODELS
+            name: fake_fitter([], value=0.4) for name in base.MODELS
         }
         result = base.base_oof(rows, {}, outer_fold=1, fitters=fitters)
         with tempfile.TemporaryDirectory() as directory:
@@ -162,6 +165,98 @@ class ArtifactTests(unittest.TestCase):
             ])
             for key, value in hashes.items():
                 self.assertEqual(value, __import__("round2").digest(folder / key))
+
+
+class DefaultFitterTests(unittest.TestCase):
+    def test_sparse_fitter_receives_row_dicts_and_uses_no_epoch_selection(self):
+        rows = make_rows()
+        folds = base.fold_rows(rows)
+        training = [rows[index] for index in folds[1]]
+        holdout = [rows[index] for index in folds[0]]
+        captured = {}
+
+        def fake_fit_model(fit, tune, epochs, device, select_epoch, learning_rate):
+            captured.update({
+                "fit": fit.rows, "tune": tune.rows, "epochs": epochs,
+                "select": select_epoch, "lr": learning_rate,
+            })
+            model = Model()
+            return {"state_dict": {key: value.detach().cpu()
+                                   for key, value in model.state_dict().items()}}, []
+
+        fitter = base.sparse_fitter(2841, torch.device("cpu"))
+        with patch.object(base, "fit_model", side_effect=fake_fit_model):
+            scores, _ = fitter(training, holdout)
+        self.assertTrue(all(isinstance(row, dict) for row in captured["fit"]))
+        self.assertTrue(all(isinstance(row, dict) for row in captured["tune"]))
+        self.assertEqual([row["chat_id"] for row in captured["fit"]],
+                         [row["chat_id"] for row in training])
+        self.assertEqual([row["chat_id"] for row in captured["tune"]],
+                         [row["chat_id"] for row in holdout])
+        self.assertFalse({row["group"] for row in captured["fit"]}
+                         & {row["group"] for row in captured["tune"]})
+        self.assertEqual(captured["epochs"], 10)
+        self.assertFalse(captured["select"])
+        self.assertEqual(captured["lr"], 0.003)
+        self.assertEqual(len(scores), len(Encoded(holdout).candidates))
+
+    def test_real_default_base_oof_passes_row_dicts_for_all_three_fitters(self):
+        rows = make_rows()
+        folds = base.fold_rows(rows)
+        captured = {"fit": [], "tokenized": []}
+
+        class FakeTokenized:
+            def __init__(self, values, tokenizer, max_length=256, suffix_budget=None):
+                self.rows = list(values)
+                self.marker_fallbacks = 0
+                captured["tokenized"].append(self.rows)
+
+        class FakeLLMTokenized(FakeTokenized):
+            def __init__(self, values, tokenizer, annotations, max_length=256,
+                         suffix_budget=None):
+                super().__init__(values, tokenizer, max_length, suffix_budget)
+                self.annotations = annotations
+
+        def fake_fit_model(fit, tune, epochs, device, select_epoch, learning_rate):
+            captured["fit"].append((fit.rows, tune.rows))
+            model = Model()
+            return {"state_dict": {key: value.detach().cpu()
+                                   for key, value in model.state_dict().items()}}, []
+
+        def fake_predict_scores(model, data, device, batch_size=64):
+            return [0.5] * len(Encoded(data.rows).candidates)
+
+        with patch.multiple(
+                base, fit_model=fake_fit_model,
+                load_components=lambda *args, **kwargs: (object(), torch.nn.Linear(1, 1)),
+                train_model=lambda *args, **kwargs: [],
+                predict_scores=fake_predict_scores,
+                Tokenized=FakeTokenized, LLMRewriteTokenized=FakeLLMTokenized,
+                check_model=lambda: None):
+            result = base.base_oof(rows, {}, outer_fold=0, device=torch.device("cpu"))
+        self.assertEqual(len(captured["fit"]), 2)
+        for number, (fit_rows, tune_rows) in enumerate(captured["fit"]):
+            self.assertTrue(all(isinstance(row, dict) for row in fit_rows))
+            self.assertTrue(all(isinstance(row, dict) for row in tune_rows))
+            self.assertEqual([row["chat_id"] for row in fit_rows],
+                             [rows[index]["chat_id"] for index in folds[1 - number]])
+            self.assertEqual([row["chat_id"] for row in tune_rows],
+                             [rows[index]["chat_id"] for index in folds[number]])
+        self.assertEqual(len(captured["tokenized"]), 8)
+        for entries in (captured["tokenized"][0:4], captured["tokenized"][4:8]):
+            for offset, fold_number in ((0, 0), (2, 1)):
+                train_rows = entries[offset]
+                holdout_rows = entries[offset + 1]
+                self.assertTrue(all(isinstance(row, dict) for row in train_rows))
+                self.assertTrue(all(isinstance(row, dict) for row in holdout_rows))
+                self.assertEqual([row["chat_id"] for row in train_rows],
+                                 [rows[index]["chat_id"] for index in folds[1 - fold_number]])
+                self.assertEqual([row["chat_id"] for row in holdout_rows],
+                                 [rows[index]["chat_id"] for index in folds[fold_number]])
+        self.assertEqual(result["matrix"].shape[1], LLM_DIM)
+        self.assertEqual(len(result["matrix"]), len(result["data"].candidates))
+        self.assertEqual([entry["holdout_rows"] for entry in result["entries"]["sparse"]],
+                         folds)
 
 
 if __name__ == "__main__":
