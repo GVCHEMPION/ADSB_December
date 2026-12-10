@@ -40,7 +40,8 @@ NESTED_K = nested_base.K
 NESTED_SALT = nested_base.SALT
 NESTED_SOURCES = (
     "nested_base.py", "nested_trial.py", "test_nested_base.py", "test_nested_trial.py",
-    "reserve_common.py", "test_reserve_common.py", "chain_final.py", "chain_crossfit.py",
+    "reserve_common.py", "test_reserve_common.py", "chain_final.py", "test_chain_final.py",
+    "chain_crossfit.py",
 )
 PLAN_KEYS = (
     "protocol", "phase", "variant", "outer_folds", "outer_k", "outer_salt", "inner_k",

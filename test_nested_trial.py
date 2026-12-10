@@ -56,6 +56,11 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual(len(nested), 2)
         self.assertNotEqual(outer, nested)
 
+    def test_dependency_bindings_include_imported_chain_final(self):
+        self.assertIn("chain_final.py", trial.NESTED_SOURCES)
+        self.assertIn("test_chain_final.py", trial.NESTED_SOURCES)
+        self.assertIn("reserve_common.py", trial.NESTED_SOURCES)
+
     def test_plan_schema_and_fixed_settings(self):
         control = {
             "name": "frozen_v4_chain", "macro_f1": 0.84,
