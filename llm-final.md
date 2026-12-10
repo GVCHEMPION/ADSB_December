@@ -174,3 +174,27 @@ $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.t
 ```
 
 Лог: `artifacts/llm_final_setup/val_generation.log`.
+
+### Val-аннотации готовы
+
+Генерация завершилась с exit 0.
+Из 2045 допустимых запросов получены 2043 валидные аннотации;
+2 ответа отклонены по привязкам. Объявленные пропуски:
+1566 диалогов без кандидатов и 10 сверх лимита.
+Ошибок транспорта и unexpected reasoning не было.
+
+Независимо проверены все 5146 кандидатов:
+4909 получили LLM-вход, 237 — точный legacy fallback.
+Максимальный суффикс — 18 токенов; маркеры и бюджеты соблюдены.
+Ни один вход не зависит от target.
+Проверены source-привязки, external input/runtime и хеши артефактов.
+Доказательства: `artifacts/llm_final_setup/val_generation_audit.{json,log}`,
+exit 0. Метрика нового кандидата на val ещё не считалась.
+
+Команда финального обучения:
+
+```powershell
+.venv\Scripts\python.exe llm_final.py fit
+```
+
+Лог: `artifacts/llm_final_setup/fit.log`.
