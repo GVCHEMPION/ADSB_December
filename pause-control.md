@@ -1,0 +1,80 @@
+# Внешняя пауза текущего CV
+
+Подготовка разрешена пользователем. Реальный CV не приостанавливался.
+Команды pause/resume выполняются только после отдельной команды пользователя.
+Код обучения, frozen-протокол и его источники не меняются.
+
+## Проверенное состояние
+
+- Microsoft Sysinternals PsSuspend 1.09, portable x64.
+- Источник: <https://download.sysinternals.com/files/PSTools.zip>.
+- Документация: <https://learn.microsoft.com/en-us/sysinternals/downloads/pssuspend>.
+- Файл: `artifacts/pause_control/pssuspend64.exe`.
+- SHA-256: `09f76ced3e479fbfbbddb7cbe002c32011eda9f8cb7d60d8a3aa04b51cff3ffa`.
+- Подпись Microsoft Corporation: Valid; версия 1.09.
+- Новых Python-зависимостей и установочных скриптов нет.
+
+Контроллер `pause_control.py` имеет команды prepare/status/pause/resume.
+Prepare записал `artifacts/pause_control/target.json`:
+native worker PID 26492, launcher PID 30976.
+PID действителен только вместе с сохранёнными CreationDate,
+ExecutablePath и CommandLine. Перед действием они сверяются повторно.
+Если worker завершился или identity изменилась, действие запрещено.
+При неоднозначном discovery подготовка завершается отказом.
+
+## После явной команды пользователя
+
+Сначала проверить identity:
+
+```powershell
+.venv\Scripts\python.exe pause_control.py status
+```
+
+Для подготовленной identity:
+
+```powershell
+.venv\Scripts\python.exe pause_control.py pause --confirm-pid 26492
+.venv\Scripts\python.exe pause_control.py resume --confirm-pid 26492
+```
+
+Каждое действие перепроверяет binary hash, подпись, версию и identity.
+Нет массового управления по имени python.exe, автоматической паузы,
+повторов или fallback к недокументированным Windows API.
+Результат действия сохраняется в `artifacts/pause_control/actions.jsonl`.
+Status сообщает наличие identity и последнюю команду;
+он не доказывает состояние CUDA или фактическую остановку всех GPU-ядер.
+
+## Реальная проверка
+
+Отдельный native CPU-процесс с heartbeat был приостановлен и продолжен:
+оба вызова PsSuspend exit 0, heartbeat остановился и возобновился.
+Отчёт: `artifacts/pause_control/isolated_native_cpu_test.json`.
+Тестовый процесс после проверки завершён; CV не затронут.
+
+Первый тест специально выявил ловушку Windows venv launcher:
+приостановка PID launcher не останавливает дочерний worker.
+Отказной отчёт сохранён в `artifacts/pause_control/isolated_cpu_test.json`.
+Контроллер выбирает native leaf с подтверждённой связью с venv launcher.
+Оставшихся тестовых heartbeat-процессов после очистки не найдено.
+
+## Ограничения
+
+Контроль settled-состояния: 38 focused-тестов OK,
+comment-check и diff-check прошли, exit 0.
+Реальные prepare/status прошли, native worker identity совпала.
+`actions.jsonl` отсутствует: pause/resume реальному CV не посылались.
+Хеши всех frozen BGE-исходников и `bge-m3-plan.md` совпали с CV-планом.
+
+- Пауза оставляет RAM и VRAM занятыми. GPU-память не освобождается.
+- Надёжность продолжения именно CUDA-прогона не проверялась.
+  Сон, перезагрузка или сброс драйвера могут уничтожить контекст.
+- Между проверкой identity и вызовом утилиты остаётся малое race-окно PID reuse.
+- Повторять pause без понимания предыдущего результата нельзя.
+- Таймаут фонового CV — 24 часа wall-clock от запуска,
+  ориентировочный предел 12 декабря 2026 около 22:38 МСК.
+  Пауза не продлевает этот таймаут.
+- Внутри текущего fold нет persisted checkpoint.
+  Остановка или потеря CUDA-контекста теряет незавершённый fold.
+  Готовые fold-артефакты остаются на диске; штатного restart/resume нет.
+- Для освобождения GPU с сохранением прогресса нужен отдельный
+  cooperative checkpoint/resume в следующем согласованном протоколе.
