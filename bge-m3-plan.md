@@ -241,3 +241,11 @@ Train-допуск: macro строго выше v4 0.8442515837449429,
 Ресурсный риск: smoke короткий; запас reserved до cap около 239 MiB.
 При реальном OOM или дрейфе весов запуск останавливается.
 Precision, batch, epochs и thresholds не меняются в ходе CV.
+
+До запуска выполнен read-only code review обеих реализаций.
+Утечек evaluation в fit/calibration, ошибок 131-column matrix,
+инвентаря 75 моделей и семантики научного отказа не найдено.
+Перед запуском устраняются замечания по освобождению gradient buffers,
+локальной фиксации optimizer settings и provenance smoke/исходников.
+`bge-m3-plan.md` после фиксации CV-плана не редактируется до завершения прогона.
+Оперативный статус хранится в `experiment-plan.md`.
