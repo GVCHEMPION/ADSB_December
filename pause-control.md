@@ -66,6 +66,12 @@ Status сообщает наличие identity и последнюю коман
 SelfTest проверил real-shaped path→SHA, partial JSON, отсутствие моделей,
 path escape, очередь файловых событий и mock-pause; exit 0.
 Реальный watcher запущен, receipt state=armed.
+Watcher завершил работу 12 декабря 2026 в 02:50:29 МСК, exit 0.
+После сохранения четвёртого fold выполнена одна успешная pause PID 26492.
+`actions.jsonl`: returncode=0, stdout `Process 26492 suspended.`.
+Receipt теперь state=paused, pause_pending=false.
+Все 15 файлов моделей четвёртого fold проверены.
+Без отдельной команды пользователя resume не выполняется.
 Лог: `artifacts/pause_control/fold_pause_watch.log`.
 Текущее состояние: `artifacts/pause_control/fold_pause_watch.json`.
 

@@ -119,6 +119,12 @@ pause_pending=true, native PID 26492. SelfTest прошёл, включая
 Условие: валидный `artifacts/bge_m3/cv/fold_3/fold.json`,
 сохранённые 15 моделей и прежняя bound identity native worker PID 26492.
 После успешной единственной pause watcher завершается.
+Пауза фактически выполнена 12 декабря 2026 в 02:50:29 МСК:
+PsSuspend exit 0, stdout `Process 26492 suspended.`;
+actions.jsonl содержит ровно один успешный pause.
+Сохранены четыре folds; `fold_3/fold.json` и все 15 его моделей проверены.
+Watcher завершился с exit 0, receipt state=paused, pause_pending=false.
+Продолжение — только по отдельной команде пользователя.
 До выполнения условия CV продолжает работать.
 Из-за интервала проверки пятый fold может успеть начать работу;
 его состояние остаётся в памяти при OS-паузе. VRAM не освобождается.
