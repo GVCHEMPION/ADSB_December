@@ -322,6 +322,7 @@ def run_tool(args, timeout=120):
 
 
 def accept_tool_eula():
+    tool_proof(require_eula=False)
     run_tool([str(tool_path()), "-accepteula", "-nobanner"])
     tool_proof(require_eula=True)
 

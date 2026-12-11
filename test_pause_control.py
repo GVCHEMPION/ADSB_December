@@ -229,6 +229,32 @@ class CommandTests(Base):
         record = json.loads(pause_control.target_path().read_text(encoding="utf-8"))
         self.assertEqual(record["process"]["ProcessId"], 301)
 
+    def test_accept_eula_runs_tool_only_after_proof(self):
+        proof = pause_control.validate_tool(pause_control.TOOL_SHA256, good_info())
+        with patch.object(pause_control, "tool_proof",
+                          return_value=proof) as check, patch.object(
+                pause_control, "run_tool", return_value=(1, "usage", "")) as run:
+            pause_control.accept_tool_eula()
+        self.assertGreaterEqual(check.call_count, 2)
+        run.assert_called_once_with(
+            [str(pause_control.tool_path()), "-accepteula", "-nobanner"])
+
+    def test_accept_eula_never_runs_unverified_binary(self):
+        with patch.object(pause_control, "tool_proof",
+                          side_effect=pause_control.PauseError("bad tool")), \
+                patch.object(pause_control, "run_tool") as run:
+            with self.assertRaises(pause_control.PauseError):
+                pause_control.accept_tool_eula()
+        run.assert_not_called()
+
+    def test_prepare_accept_eula_refuses_tampered_tool_before_run(self):
+        with patch.object(pause_control, "tool_proof",
+                          side_effect=pause_control.PauseError("bad tool")), \
+                patch.object(pause_control, "run_tool") as run:
+            code, _ = self.run_main(["prepare", "--accept-eula"])
+        self.assertEqual(code, 2)
+        run.assert_not_called()
+
     def test_prepare_verifies_tool_before_discovery(self):
         with patch.object(pause_control, "tool_proof",
                           side_effect=pause_control.PauseError("bad tool")), \
