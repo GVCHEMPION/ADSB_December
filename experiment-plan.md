@@ -53,6 +53,32 @@ BGE-M3 заменяет только LLM-tag encoder slot исходной це�
 3 эпохи candidate BCE, FP32, microbatch 4 / accumulation 8,
 исходные пять outer folds и frozen v4 control.
 До обучения F1 не наблюдался; реализации готовятся в новых модулях.
+Реализации и исправления сведены. Общий settled-прогон:
+`python -m unittest discover -q`, 721 тест OK, exit 0.
+Comment-check, diff-check и повторный реальный preflight прошли.
+Логи: `artifacts/stronger_encoder_setup/full_tests.log`,
+`cv_preflight_settled.log`.
+Исходные CSV повторно сверены с сохранёнными хешами без изменений.
+GPU-CV BGE-M3 запущен последовательно на пяти folds;
+лог `artifacts/stronger_encoder_setup/cv.log`.
+Результат ещё не подтверждён; val/test/final-fit не запускались.
+
+По отдельному запросу пользователя explorer исследует русские бенчмарки
+и будущие модели. Предварительные варианты: Kasya-embed-150M,
+deepvk/USER2-base, FRIDA. Протокол текущего BGE-M3 не меняется.
+Цифры карточек и leaderboard требуют раздельной атрибуции;
+результат retrieval не подтверждает качество извлечения цен в переговорах.
+Новых моделей в рамках этого исследования не скачивали.
+После перепроверки research уточнён: Kasya ruMTEB Mean 73.37,
+Retrieval 77.44, Reranking 71.64 — данные её карточки и строки leaderboard.
+Общего воспроизводимого прогона Kasya и BGE-M3 на одном стеке не подтверждено.
+Kasya revision `852321007b9259b88526f6146ca6ed85a1acf139`,
+официальный HF API: created 2026-11-26, lastModified 2026-12-05;
+веса safetensors 596070136 байт, Apache-2.0.
+Это предварительный следующий кандидат; практическая совместимость,
+VRAM и выигрыш на наших данных пока не проверены.
+Источники: <https://huggingface.co/Quakeer444/Kasya-embed-150M>,
+<https://leaderboard.mteb.org/benchmark/MTEB-rus-v1.1>.
 Технические факты и ограничения: `bge-m3-plan.md`.
 
 Пользователь отложил четвёртую загрузку и разрешил проверить ещё два
