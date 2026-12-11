@@ -103,6 +103,15 @@ Focused-проверка подготовки: `python -m unittest test_bge_setu
 
 GPU-совместимость и ресурсный режим пока не проверены.
 
+Повторная проверка подготовки усилена после read-only аудита:
+активные config/tokenizer-файлы сверяются с compiled-in официальными
+pinned-хешами, затем с локальным манифестом.
+Идентичность исходного конвертера сохранена в манифесте как история конвертации.
+Обновление проверяющего кода не требует изменения весов или старого манифеста.
+После исправления 13 focused-тестов подготовки прошли;
+реальный `bge_setup.py --verify-only` завершился с exit 0.
+SHA манифеста и весов остались прежними.
+
 Драйвер `bge_smoke.py` сведён в родительскую ветку.
 Совместные focused-проверки подготовки и smoke:
 `python -m unittest test_bge_setup test_bge_smoke -q`, 26 тестов OK;
@@ -183,3 +192,52 @@ PyTorch 2.10 weights_only restricted unpickler.
 
 Обучение CV, число microbatch/accumulation и precision до smoke не объявлены.
 Выбор ресурсной конфигурации основывается только на VRAM/совместимости.
+
+## Успешный smoke и фиксированный CV-протокол
+
+Повтор с checkpointing завершён с exit 0.
+Отчёт `artifacts/stronger_encoder_setup/smoke_checkpointing.json`:
+allocated 13149692416, reserved 13493075968, cap 13743475916 байт.
+Два optimizer steps, finite loss/gradients, пустые loading-info ошибки,
+marker ids 250002/250003, fallback 0, веса проверены после выполнения.
+
+Следующий протокол фиксируется до обучения и наблюдения F1:
+
+- Только новый LLM-tag энкодер BGE-M3; existing PriceModel CLS+marker.
+- Исходные LLM-теги, legacy fallback, candidate spans, max_length 256,
+  suffix budget и fit-строки исходного BCE-протокола сохраняются.
+  Отдельного исключения missing-gold строк нет.
+- 5 исходных outer folds `round2.outer_split`, seed 2841 + fold.
+- 3 эпохи, candidate BCE, FP32 full fine-tuning, gradient checkpointing
+  `use_reentrant=False`, `use_cache=False`.
+- Effective batch 32: shuffled candidate groups of 32, microbatch 4,
+  accumulation до восьми; последний неполный effective batch нормируется
+  по своему фактическому размеру. Один optimizer step на effective batch.
+- AdamW `foreach=False`, encoder LR 2e-5, head LR 3e-4,
+  weight_decay 0.01, clip_norm 1.0; без scheduler, AMP и подбора эпох.
+- Inference batch 4, sigmoid scores, порядок кандидатов сохраняется.
+- Кэшированные sparse/legacy scores и 131-column matrix исходной цепочки
+  переиспользуются; меняется только LLM encoder slot.
+- Калибровочная часть: прежние 3-way body OOF и chain crossfit,
+  10 CatBoost и 4 heads на outer fold, прежние fit-only thresholds.
+- Evaluation-группы полностью изолированы от обучения и настройки.
+- Новый каталог `artifacts/bge_m3/cv`, старые модели и отчёты неизменны.
+  План, хеши входов/исходников/контроля/smoke фиксируются до fold 0.
+- Сохраняются 5 encoder checkpoints, 50 CB, 20 heads,
+  сырые calibration/evaluation vectors, fit group bindings,
+  131-column matrix digests и downstream evidence для независимого аудита.
+
+Train-допуск: macro строго выше v4 0.8442515837449429,
+нижняя граница paired grouped 99% bootstrap / 5000 выше нуля,
+улучшение минимум 3/5 folds, pooled падение любой категории ≤0.02.
+Отчёт включает macro и Goods/Realty/Services/Transport.
+При отказе val/test/final-fit не запускаются.
+При успехе сначала независимый аудит; отдельный frozen final adapter
+и одна val-проверка требуют последующего этапа.
+Допуск val: macro строго выше 0.8452558064824605 и падение категории ≤0.02.
+Повторный подбор по val запрещён; автоматическая отправка запрещена.
+Адаптивная серия экспериментов не даёт familywise гарантии 99%.
+
+Ресурсный риск: smoke короткий; запас reserved до cap около 239 MiB.
+При реальном OOM или дрейфе весов запуск останавливается.
+Precision, batch, epochs и thresholds не меняются в ходе CV.
