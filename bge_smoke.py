@@ -32,6 +32,7 @@ RESIZED_VOCAB = 250004
 MAX_LENGTH = SETTINGS["max_length"]
 EXAMPLES = SETTINGS["batch_size"]
 PROFILES = ((8, 4), (4, 8))
+CHECKPOINTING_PROFILES = ((4, 8),)
 STEPS = 2
 CHUNK = 1024 * 1024
 ALLOC_CAP = 0.80
@@ -74,6 +75,10 @@ def require_cuda():
     if not torch.cuda.is_available():
         raise RuntimeError("GPU is unavailable; smoke stops before model or data effects")
     return torch.device("cuda")
+
+
+def select_profiles(checkpointing):
+    return CHECKPOINTING_PROFILES if checkpointing else PROFILES
 
 
 def manifest_verify(model_dir=MODEL, verifier=None):
@@ -306,7 +311,22 @@ def run_steps(model, batch, labels, micro, accumulation, device, total=EXAMPLES)
     return {"steps": len(losses), "losses": losses, "grad_norms": norms}
 
 
-def profile(model_dir, device, batch, labels, micro, accumulation, total=EXAMPLES):
+def enable_checkpointing(encoder):
+    if hasattr(encoder.config, "use_cache"):
+        encoder.config.use_cache = False
+    encoder.gradient_checkpointing_enable(
+        gradient_checkpointing_kwargs={"use_reentrant": False})
+    if not bool(encoder.is_gradient_checkpointing):
+        raise RuntimeError("Gradient checkpointing did not enable")
+    return {
+        "gradient_checkpointing": True,
+        "use_reentrant": False,
+        "use_cache": getattr(encoder.config, "use_cache", None),
+    }
+
+
+def profile(model_dir, device, batch, labels, micro, accumulation, total=EXAMPLES,
+            checkpointing=False):
     torch.cuda.empty_cache()
     free, total_bytes = torch.cuda.mem_get_info(device)
     stats = {
@@ -314,6 +334,9 @@ def profile(model_dir, device, batch, labels, micro, accumulation, total=EXAMPLE
         "accumulation": accumulation,
         "effective_batch": micro * accumulation,
         "steps": 0,
+        "gradient_checkpointing": bool(checkpointing),
+        "use_reentrant": False if checkpointing else None,
+        "use_cache": None,
         "free_bytes_at_start": int(free),
         "total_bytes": int(total_bytes),
         "cap_bytes": memory_cap(free, total_bytes),
@@ -325,6 +348,8 @@ def profile(model_dir, device, batch, labels, micro, accumulation, total=EXAMPLE
     try:
         torch.manual_seed(SETTINGS["seed"])
         tokenizer, model, detail = build_model(model_dir, device)
+        if checkpointing:
+            stats.update(enable_checkpointing(model.encoder))
         stats.update(run_steps(model, batch, labels, micro, accumulation, device, total))
         torch.cuda.synchronize(device)
         stats["max_memory_allocated"] = int(torch.cuda.max_memory_allocated(device))
@@ -339,7 +364,36 @@ def profile(model_dir, device, batch, labels, micro, accumulation, total=EXAMPLE
     return stats, detail
 
 
-def base_report(manifest):
+def execution_metadata(checkpointing):
+    return {
+        "gradient_checkpointing": bool(checkpointing),
+        "use_reentrant": False if checkpointing else None,
+        "profile_plan": [list(pair) for pair in select_profiles(checkpointing)],
+    }
+
+
+def verify_after(manifest, report):
+    after = manifest_verify()
+    check_manifest_unchanged(manifest, after)
+    report["source"]["verified_after"] = True
+
+
+def finalize_profiles(report, manifest, attempts, detail, selected):
+    report["profiles"] = attempts
+    report["load"] = detail
+    if selected is None:
+        verify_after(manifest, report)
+        return None
+    report["selected"] = {
+        key: selected[key] for key in (
+            "micro_batch", "accumulation", "effective_batch", "steps",
+            "max_memory_allocated", "max_memory_reserved", "cap_bytes", "peak_ok")
+    }
+    verify_after(manifest, report)
+    return selected
+
+
+def base_report(manifest, checkpointing=False):
     if manifest.get("repo") != REPO_ID or manifest.get("revision") != REVISION:
         raise ValueError("Model manifest is not the pinned revision")
     return {
@@ -371,20 +425,22 @@ def base_report(manifest):
             "verified_before": True,
             "verified_after": False,
         },
+        **execution_metadata(checkpointing),
     }
 
 
-def run(output=OUTPUT):
+def run(output=OUTPUT, checkpointing=False):
     output = Path(output)
     if output.exists():
         raise FileExistsError(f"Smoke report already exists: {output}")
     started = time.monotonic()
     torch.set_num_threads(4)
-    report = {"protocol": PROTOCOL, "technical_gate_only": True, "passed": False}
+    report = {"protocol": PROTOCOL, "technical_gate_only": True,
+              "passed": False, **execution_metadata(checkpointing)}
     try:
         device = require_cuda()
         manifest = manifest_verify()
-        report = base_report(manifest)
+        report = base_report(manifest, checkpointing)
         tokenizer = load_tokenizer()
         context, annotations = load_generation()
         rows = fit_rows(context)
@@ -396,26 +452,18 @@ def run(output=OUTPUT):
         attempts = []
         detail = None
         selected = None
-        for micro, accumulation in PROFILES:
-            stats, attempt_detail = profile(MODEL, device, batch, labels, micro, accumulation)
+        for micro, accumulation in select_profiles(checkpointing):
+            stats, attempt_detail = profile(MODEL, device, batch, labels, micro,
+                                            accumulation, checkpointing=checkpointing)
             attempts.append(stats)
             if detail is None:
                 detail = attempt_detail
             selected = choose_profile(attempts)
             if selected is not None:
                 break
-        report["profiles"] = attempts
+        selected = finalize_profiles(report, manifest, attempts, detail, selected)
         if selected is None:
-            raise RuntimeError("Both fixed smoke profiles exceeded the VRAM cap")
-        report["selected"] = {
-            key: selected[key] for key in (
-                "micro_batch", "accumulation", "effective_batch", "steps",
-                "max_memory_allocated", "max_memory_reserved", "cap_bytes", "peak_ok")
-        }
-        report["load"] = detail
-        after = manifest_verify()
-        check_manifest_unchanged(manifest, after)
-        report["source"]["verified_after"] = True
+            raise RuntimeError("Fixed smoke profiles exceeded the VRAM cap")
         report["passed"] = True
         report["elapsed_seconds"] = round(time.monotonic() - started, 3)
         exclusive_write(output, report)
@@ -435,10 +483,12 @@ def run(output=OUTPUT):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", default=str(OUTPUT))
+    parser.add_argument("--checkpointing", action="store_true")
     args = parser.parse_args(argv)
-    report = run(args.output)
+    report = run(args.output, checkpointing=args.checkpointing)
     print(json.dumps({
         "passed": report["passed"],
+        "gradient_checkpointing": report["gradient_checkpointing"],
         "selected": report["selected"],
         "output": str(args.output),
     }, ensure_ascii=False), flush=True)
