@@ -59,6 +59,16 @@ Status сообщает наличие identity и последнюю коман
 
 ## Ограничения
 
+По отдельной команде пользователя настроена пауза после четвёртого fold.
+Поминутная автоматизация удалена. `watch_fold_pause.ps1` ожидает
+файловое событие сохранения `fold_3/fold.json`, проверяет inventory и 15 файлов,
+затем вызывает одну bound pause и завершается.
+SelfTest проверил real-shaped path→SHA, partial JSON, отсутствие моделей,
+path escape, очередь файловых событий и mock-pause; exit 0.
+Реальный watcher запущен, receipt state=armed.
+Лог: `artifacts/pause_control/fold_pause_watch.log`.
+Текущее состояние: `artifacts/pause_control/fold_pause_watch.json`.
+
 Контроль settled-состояния: 38 focused-тестов OK,
 comment-check и diff-check прошли, exit 0.
 Реальные prepare/status прошли, native worker identity совпала.
