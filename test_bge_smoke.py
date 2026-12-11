@@ -90,6 +90,22 @@ class TinyEncoder(torch.nn.Module):
         return SimpleNamespace(last_hidden_state=self.embedding(input_ids))
 
 
+class CheckpointEncoder(TinyEncoder):
+    def __init__(self):
+        super().__init__()
+        self.config.use_cache = True
+        self.kwargs = None
+        self._checkpointing = False
+
+    def gradient_checkpointing_enable(self, gradient_checkpointing_kwargs=None):
+        self.kwargs = gradient_checkpointing_kwargs
+        self._checkpointing = True
+
+    @property
+    def is_gradient_checkpointing(self):
+        return self._checkpointing
+
+
 class FakeAutoModel:
     calls = []
     info = {key: [] for key in bge_smoke.LOAD_KEYS}
@@ -279,6 +295,63 @@ class SmokeTests(unittest.TestCase):
         self.assertIs(bge_smoke.choose_profile([oom, second]), second)
         self.assertIsNone(bge_smoke.choose_profile([over, oom]))
 
+    def test_checkpointing_helper_sets_kwargs_cache_and_property(self):
+        encoder = CheckpointEncoder()
+        metadata = bge_smoke.enable_checkpointing(encoder)
+        self.assertEqual(encoder.kwargs, {"use_reentrant": False})
+        self.assertTrue(encoder.is_gradient_checkpointing)
+        self.assertFalse(encoder.config.use_cache)
+        self.assertEqual(metadata, {
+            "gradient_checkpointing": True,
+            "use_reentrant": False,
+            "use_cache": False,
+        })
+
+    def test_flag_keeps_default_profiles_and_uses_only_four_by_eight(self):
+        self.assertEqual(bge_smoke.select_profiles(False), ((8, 4), (4, 8)))
+        self.assertEqual(bge_smoke.select_profiles(True), ((4, 8),))
+        self.assertEqual(bge_smoke.execution_metadata(False), {
+            "gradient_checkpointing": False,
+            "use_reentrant": None,
+            "profile_plan": [[8, 4], [4, 8]],
+        })
+        self.assertEqual(bge_smoke.execution_metadata(True), {
+            "gradient_checkpointing": True,
+            "use_reentrant": False,
+            "profile_plan": [[4, 8]],
+        })
+
+    def test_base_report_carries_checkpointing_metadata(self):
+        manifest = {
+            "repo": bge_smoke.REPO_ID,
+            "revision": bge_smoke.REVISION,
+            "files": [{"name": "model.safetensors", "sha256": "abc"}],
+            "source": {"original": {"name": "pytorch_model.bin"}},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "bge-m3"
+            model.mkdir()
+            (model / "download_manifest.json").write_text("{}", encoding="utf-8")
+            with patch.object(bge_smoke, "MODEL", model):
+                report = bge_smoke.base_report(manifest, checkpointing=True)
+        self.assertTrue(report["gradient_checkpointing"])
+        self.assertFalse(report["use_reentrant"])
+        self.assertEqual(report["profile_plan"], [[4, 8]])
+        self.assertEqual(report["model"]["weights_sha256"], "abc")
+
+    def test_cli_forwards_checkpointing_flag(self):
+        report = {"passed": True, "gradient_checkpointing": True,
+                  "selected": {"micro_batch": 4}}
+        with patch.object(bge_smoke, "run", return_value=report) as run:
+            self.assertEqual(
+                bge_smoke.main(["--checkpointing", "--output", "flagged.json"]), 0)
+        run.assert_called_once_with("flagged.json", checkpointing=True)
+        report = {"passed": True, "gradient_checkpointing": False,
+                  "selected": {"micro_batch": 8}}
+        with patch.object(bge_smoke, "run", return_value=report) as run:
+            self.assertEqual(bge_smoke.main(["--output", "default.json"]), 0)
+        run.assert_called_once_with("default.json", checkpointing=False)
+
     def test_gpu_guard_blocks_before_model_or_data_effects(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "smoke.json"
@@ -289,12 +362,45 @@ class SmokeTests(unittest.TestCase):
             verify.assert_not_called()
             self.assertEqual(FakeAutoTokenizer.calls, [])
             self.assertEqual(FakeAutoModel.calls, [])
-            self.assertFalse(json.loads(output.read_text(encoding="utf-8"))["passed"])
+            failure = json.loads(output.read_text(encoding="utf-8"))
+            self.assertFalse(failure["passed"])
+            self.assertFalse(failure["gradient_checkpointing"])
+            self.assertEqual(failure["profile_plan"], [[8, 4], [4, 8]])
 
     def test_manifest_change_blocks(self):
         bge_smoke.check_manifest_unchanged({"files": []}, {"files": []})
         with self.assertRaises(ValueError):
             bge_smoke.check_manifest_unchanged({"files": []}, {"files": [1]})
+
+    def test_failure_finalize_records_load_and_after_hash(self):
+        manifest = {"repo": bge_smoke.REPO_ID, "revision": bge_smoke.REVISION}
+        report = {"source": {"verified_after": False}}
+        attempts = [{"micro_batch": 4, "accumulation": 8, "oom": True}]
+        detail = {"model_class": "XLMRobertaModel", "loading_info": {}}
+        with patch.object(bge_smoke, "manifest_verify", return_value=manifest) as verify:
+            selected = bge_smoke.finalize_profiles(
+                report, manifest, attempts, detail, None)
+        self.assertIsNone(selected)
+        self.assertEqual(report["profiles"], attempts)
+        self.assertEqual(report["load"], detail)
+        self.assertTrue(report["source"]["verified_after"])
+        verify.assert_called_once()
+
+    def test_success_finalize_selects_and_verifies(self):
+        manifest = {"repo": bge_smoke.REPO_ID, "revision": bge_smoke.REVISION}
+        report = {"source": {"verified_after": False}}
+        selected = {
+            "micro_batch": 4, "accumulation": 8, "effective_batch": 32,
+            "steps": 2, "max_memory_allocated": 1, "max_memory_reserved": 2,
+            "cap_bytes": 3, "peak_ok": True, "extra": "drop",
+        }
+        with patch.object(bge_smoke, "manifest_verify", return_value=manifest):
+            result = bge_smoke.finalize_profiles(
+                report, manifest, [], {"model_class": "X"}, selected)
+        self.assertIs(result, selected)
+        self.assertEqual(report["selected"]["micro_batch"], 4)
+        self.assertNotIn("extra", report["selected"])
+        self.assertTrue(report["source"]["verified_after"])
 
     def test_exclusive_write_never_overwrites_or_writes_tensors(self):
         with tempfile.TemporaryDirectory() as folder:
