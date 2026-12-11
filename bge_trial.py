@@ -49,7 +49,10 @@ SETTINGS = {
     "seed": 2841, "predict_batch": 4, "checkpointing": True, "precision": "fp32",
 }
 EXPECTED_INVENTORY = {"encoder": 1, "cb": 10, "heads": 4, "total": 15}
-BGE_SOURCES = ("bge_encoder.py", "test_bge_encoder.py", "bge_trial.py", "test_bge_trial.py")
+BGE_SOURCES = (
+    "bge_encoder.py", "test_bge_encoder.py", "bge_trial.py", "test_bge_trial.py",
+    "bge_smoke.py", "test_bge_smoke.py", "bge_setup.py", "test_bge_setup.py",
+)
 RESERVE_SOURCES = ("reserve_common.py", "test_reserve_common.py")
 CHAIN_FINAL_SOURCES = ("chain_final.py", "test_chain_final.py")
 PLAN_KEYS = (
@@ -105,7 +108,7 @@ def model_binding():
     }
 
 
-def smoke_binding():
+def smoke_binding(model=None):
     payload = read_json(SMOKE)
     if payload.get("protocol") != SMOKE_PROTOCOL:
         raise ValueError("Smoke report protocol differs")
@@ -113,12 +116,31 @@ def smoke_binding():
         raise ValueError("Checkpointing smoke did not pass")
     if payload.get("precision") != "fp32" or payload.get("gradient_checkpointing") is not True:
         raise ValueError("Smoke precision or checkpointing mode differs")
+    if payload.get("use_reentrant") is not False:
+        raise ValueError("Smoke checkpointing mode is not non-reentrant")
+    if (payload.get("source") or {}).get("verified_after") is not True:
+        raise ValueError("Smoke did not verify weights after training")
     selected = payload.get("selected") or {}
     if (selected.get("micro_batch"), selected.get("accumulation"),
             selected.get("effective_batch")) != (4, 8, 32):
         raise ValueError("Smoke profile is not the pinned 4x8 effective batch 32")
+    if selected.get("steps") != 2:
+        raise ValueError("Smoke profile did not run two optimizer steps")
     if selected.get("peak_ok") is not True:
         raise ValueError("Smoke profile exceeded the VRAM cap")
+    cap = selected.get("cap_bytes")
+    allocated = selected.get("max_memory_allocated")
+    reserved = selected.get("max_memory_reserved")
+    if not all(isinstance(value, int) for value in (cap, allocated, reserved)):
+        raise ValueError("Smoke peak or cap memory is missing")
+    if allocated > cap or reserved > cap:
+        raise ValueError("Smoke memory peak exceeds the cap")
+    if model is None:
+        model = model_binding()
+    smoke_model = payload.get("model") or {}
+    if (smoke_model.get("manifest_sha256") != model["manifest_sha256"]
+            or smoke_model.get("weights_sha256") != model["weights_sha256"]):
+        raise ValueError("Smoke model binding differs from the current model")
     profiles = [
         {key: attempt.get(key) for key in (
             "micro_batch", "accumulation", "effective_batch", "cap_bytes",
@@ -154,8 +176,9 @@ def cv_state(context, reference_plan, control):
     state["reserve_common_sha256"] = reserve_hashes()
     state["chain_final_source_sha256"] = chain_final_hashes()
     state["control_bindings"] = control_hashes(control)
-    state["bge_model"] = model_binding()
-    state["bge_smoke"] = smoke_binding()
+    model = model_binding()
+    state["bge_model"] = model
+    state["bge_smoke"] = smoke_binding(model)
     state["protocol_doc_sha256"] = protocol_sha()
     state["bge_settings"] = dict(SETTINGS)
     return state

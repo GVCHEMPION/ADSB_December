@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr
@@ -79,6 +80,25 @@ def fixed_state():
     }
 
 
+def smoke_payload():
+    return {
+        "protocol": trial.SMOKE_PROTOCOL, "passed": True, "precision": "fp32",
+        "gradient_checkpointing": True, "use_reentrant": False,
+        "source": {"verified_before": True, "verified_after": True},
+        "model": {"manifest_sha256": "model-manifest", "weights_sha256": "weights"},
+        "selected": {
+            "micro_batch": 4, "accumulation": 8, "effective_batch": 32, "steps": 2,
+            "max_memory_allocated": 900, "max_memory_reserved": 950,
+            "cap_bytes": 1000, "peak_ok": True,
+        },
+        "profiles": [{
+            "micro_batch": 4, "accumulation": 8, "effective_batch": 32,
+            "max_memory_allocated": 900, "max_memory_reserved": 950,
+            "cap_bytes": 1000, "peak_ok": True,
+        }],
+    }
+
+
 class OutputGuardTests(unittest.TestCase):
     def test_existing_plan_folds_or_report_refuse_a_rerun(self):
         for name in ("plan.json", "report.json", "fold_0"):
@@ -100,7 +120,7 @@ class StateTests(unittest.TestCase):
             "control_hashes": lambda control: {"plan.json": "m"},
             "model_binding": lambda: {
                 "manifest_sha256": "model-manifest", "weights_sha256": "weights"},
-            "smoke_binding": lambda: {"sha256": "smoke-sha", "passed": True},
+            "smoke_binding": lambda model=None: {"sha256": "smoke-sha", "passed": True},
             "protocol_sha": lambda: "plan-doc",
         }
         defaults.update(changes)
@@ -137,6 +157,74 @@ class StateTests(unittest.TestCase):
                 stack.enter_context(patch.object(trial, name, return_value=changed))
                 with self.assertRaises(ValueError):
                     trial.check_cv_state(state, {}, {}, control)
+
+
+    def test_state_reuses_one_model_binding_for_smoke(self):
+        seen = []
+
+        def smoke(model=None):
+            seen.append(model)
+            return {"sha256": "smoke-sha", "passed": True}
+
+        with ExitStack() as stack:
+            self.enter(stack, smoke_binding=smoke)
+            state = trial.cv_state({}, {}, {"bindings": {}})
+        self.assertEqual(state["bge_model"], {
+            "manifest_sha256": "model-manifest", "weights_sha256": "weights"})
+        self.assertEqual(seen, [{
+            "manifest_sha256": "model-manifest", "weights_sha256": "weights"}])
+
+
+class SourceBindingTests(unittest.TestCase):
+    def test_source_tuple_covers_every_live_bge_helper(self):
+        expected = {
+            "bge_encoder.py", "test_bge_encoder.py", "bge_trial.py", "test_bge_trial.py",
+            "bge_smoke.py", "test_bge_smoke.py", "bge_setup.py", "test_bge_setup.py",
+        }
+        self.assertTrue(expected <= set(trial.BGE_SOURCES))
+        with patch.object(trial, "digest", side_effect=lambda path: f"digest:{path}"):
+            hashes = trial.source_hashes()
+        self.assertEqual(set(hashes), set(trial.BGE_SOURCES))
+        self.assertEqual(hashes["bge_smoke.py"], "digest:bge_smoke.py")
+        self.assertEqual(hashes["test_bge_setup.py"], "digest:test_bge_setup.py")
+
+
+class SmokeBindingTests(unittest.TestCase):
+    def binding(self, payload, model=None):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "smoke.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with patch.object(trial, "SMOKE", path):
+                return trial.smoke_binding(model)
+
+    def test_genuine_current_payload_passes(self):
+        binding = self.binding(smoke_payload(), {
+            "manifest_sha256": "model-manifest", "weights_sha256": "weights"})
+        self.assertTrue(binding["passed"])
+        self.assertIs(binding["use_reentrant"], False)
+        self.assertEqual(binding["selected"]["steps"], 2)
+
+    def test_tampered_model_hash_or_reentrancy_rejects(self):
+        model = {"manifest_sha256": "model-manifest", "weights_sha256": "weights"}
+        tampered = smoke_payload()
+        tampered["model"]["weights_sha256"] = "other"
+        with self.assertRaises(ValueError):
+            self.binding(tampered, model)
+        reentrant = smoke_payload()
+        reentrant["use_reentrant"] = True
+        with self.assertRaises(ValueError):
+            self.binding(reentrant, model)
+
+    def test_unverified_weights_or_excess_peak_rejects(self):
+        model = {"manifest_sha256": "model-manifest", "weights_sha256": "weights"}
+        unverified = smoke_payload()
+        unverified["source"]["verified_after"] = False
+        with self.assertRaises(ValueError):
+            self.binding(unverified, model)
+        excess = smoke_payload()
+        excess["selected"]["max_memory_reserved"] = 1001
+        with self.assertRaises(ValueError):
+            self.binding(excess, model)
 
 
 class PlanTests(unittest.TestCase):
