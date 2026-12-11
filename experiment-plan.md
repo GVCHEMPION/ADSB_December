@@ -44,6 +44,15 @@ Microbatch 4: allocated 12.2456 GiB, reserved 13.6836 GiB,
 Следующий технический протокол: FP32 full fine-tuning с gradient checkpointing,
 microbatch 4, accumulation 8, тот же лимит и два optimizer steps.
 Проверка качества и CV до успешного smoke не запускаются.
+Повтор с gradient checkpointing прошёл, exit 0:
+reserved 13493075968 байт при cap 13743475916.
+Строгая загрузка, marker-входы, два optimizer steps и проверка
+неизменности весов прошли.
+Зафиксирован один CV-протокол в `bge-m3-plan.md`:
+BGE-M3 заменяет только LLM-tag encoder slot исходной цепочки,
+3 эпохи candidate BCE, FP32, microbatch 4 / accumulation 8,
+исходные пять outer folds и frozen v4 control.
+До обучения F1 не наблюдался; реализации готовятся в новых модулях.
 Технические факты и ограничения: `bge-m3-plan.md`.
 
 Пользователь отложил четвёртую загрузку и разрешил проверить ещё два
