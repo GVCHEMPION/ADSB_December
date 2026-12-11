@@ -149,6 +149,43 @@ class ConversionTests(unittest.TestCase):
             self.assertFalse((model / "download_manifest.json").exists())
             self.assertEqual(list(model.glob("*.tmp-*")), [])
 
+    def test_mutated_support_file_with_updated_manifest_fails(self):
+        for name, algorithm in (("config.json", "git_blob_sha1"), ("tokenizer.json", "sha256")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                source, specs = write_model(folder, small_state())
+                specs = [dict(spec) for spec in specs]
+                if algorithm == "git_blob_sha1":
+                    for spec in specs:
+                        if spec["name"] == name:
+                            spec["git_blob_sha1"] = bge_setup.git_blob_sha1(source / name)
+                            spec.pop("sha256")
+                model = Path(folder) / "model"
+                bge_setup.convert(source, model, specs)
+                target = model / name
+                target.write_text(target.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+                manifest_path = model / "download_manifest.json"
+                payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+                for entry in payload["files"]:
+                    if entry["name"] == name:
+                        entry["size"] = target.stat().st_size
+                        entry["sha256"] = bge_setup.sha256_file(target)
+                manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    bge_setup.verify_manifest(model, specs)
+
+    def test_changed_converter_identity_keeps_existing_checkpoint_valid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, specs = write_model(folder, small_state())
+            model = Path(folder) / "model"
+            manifest = bge_setup.convert(source, model, specs)
+            recorded = manifest["converter_sha256"]
+            with patch.object(bge_setup, "self_sha256", return_value="f" * 64):
+                reused = bge_setup.convert(source, model, specs)
+            self.assertEqual(reused["converter_sha256"], recorded)
+            (model / "model.safetensors").write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                bge_setup.verify_manifest(model, specs)
+
     def test_budget_guard_stops_before_load(self):
         with tempfile.TemporaryDirectory() as folder:
             source, specs = write_model(folder, small_state())

@@ -242,6 +242,9 @@ def verify_manifest(model_root=MODEL, files=FILES):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("repo") != REPO_ID or manifest.get("revision") != REVISION:
         raise ValueError("Model manifest is not for the pinned revision")
+    for spec in files:
+        if spec["name"] != ORIGINAL:
+            verify_file(model_root / spec["name"], spec)
     support = {spec["name"] for spec in files if spec["name"] != ORIGINAL}
     recorded = {entry["name"]: entry for entry in manifest.get("files", [])}
     if set(recorded) != support | {"model.safetensors"}:
@@ -259,8 +262,6 @@ def verify_manifest(model_root=MODEL, files=FILES):
     if (original.get("name") != ORIGINAL or original.get("size") != pinned["size"]
             or original.get("sha256") != pinned["sha256"]):
         raise ValueError("Source weights origin changed")
-    if manifest.get("converter_sha256") != self_sha256():
-        raise ValueError("Converter changed since conversion")
     total = sum(entry["size"] for entry in recorded.values())
     if manifest.get("total_bytes") != total or total > MAX_TOTAL:
         raise ValueError("Model artifact exceeds size budget")
