@@ -33,7 +33,17 @@ GPU свободен для следующего этапа.
 В ней нет safetensors, доступен pickle-based `pytorch_model.bin`.
 Пользователь разрешил строгий CPU weights_only-load с последующей
 локальной конвертацией в safetensors. Небезопасный fallback запрещён.
-Pinned загрузка и конвертация запущены; результат пока не подтверждён.
+Pinned загрузка и строгая CPU-конвертация завершены, exit 0.
+Повторная `bge_setup.py --verify-only` прошла с exit 0.
+SHA манифеста: `a8766ea8caf27938dbbe42e67a6275818a270644edee2067506b13a15345b226`.
+Проверка VRAM/совместимости остаётся следующим техническим этапом.
+Первый GPU-smoke завершён с exit 1 по лимиту reserved VRAM.
+Оба профиля выполнили два шага без OOM, с конечными loss/gradients.
+Microbatch 4: allocated 12.2456 GiB, reserved 13.6836 GiB,
+лимит 12.7995 GiB. Исходные веса после smoke повторно проверены, exit 0.
+Следующий технический протокол: FP32 full fine-tuning с gradient checkpointing,
+microbatch 4, accumulation 8, тот же лимит и два optimizer steps.
+Проверка качества и CV до успешного smoke не запускаются.
 Технические факты и ограничения: `bge-m3-plan.md`.
 
 Пользователь отложил четвёртую загрузку и разрешил проверить ещё два

@@ -90,7 +90,56 @@ ONNX, sparse/colbert heads, изображения и дубли весов не
 Лог: `artifacts/stronger_encoder_setup/download_convert.log`.
 Focused-проверка подготовки: `python -m unittest test_bge_setup -q`,
 11 тестов OK; `python check_no_comments.py` и `git diff --check`, exit 0.
-Итог загрузки и конвертации пока не подтверждён.
+Загрузка и конвертация завершены, exit 0. Повторный запуск
+`python bge_setup.py --verify-only` прошёл, exit 0.
+Сетевые read timeout были восстановлены штатным resume; новых пакетов нет.
+Конвертация проверила полное равенство ключей, форм, типов и значений тензоров.
+
+- SHA манифеста:
+  `a8766ea8caf27938dbbe42e67a6275818a270644edee2067506b13a15345b226`;
+- `model.safetensors`: 2271064456 байт;
+- SHA весов:
+  `993b2248881724788dcab8c644a91dfd63584b6e5604ff2037cb5541e1e38e7e`.
+
+GPU-совместимость и ресурсный режим пока не проверены.
+
+Драйвер `bge_smoke.py` сведён в родительскую ветку.
+Совместные focused-проверки подготовки и smoke:
+`python -m unittest test_bge_setup test_bge_smoke -q`, 26 тестов OK;
+comment-check и diff-check прошли, exit 0.
+Реальный GPU-smoke запущен с offline-флагами HF/Transformers.
+Отчёт: `artifacts/stronger_encoder_setup/smoke.json`,
+лог: `artifacts/stronger_encoder_setup/smoke.log`.
+Исход результата пока не подтверждён.
+
+Первый GPU-smoke завершился с exit 1 из-за reserved VRAM.
+Оба профиля выполнили два optimizer steps без OOM:
+
+| Microbatch | Accumulation | Allocated GiB | Reserved GiB | Лимит GiB |
+|---|---:|---:|---:|---:|
+| 8 | 4 | 13.754206 | 14.839844 | 12.799494 |
+| 4 | 8 | 12.245629 | 13.683594 | 12.799494 |
+
+Маркерные входы прошли: 32 кандидата, 256 токенов, fallback 0.
+Строгая загрузка и finite loss/gradients прошли.
+Отказ произошёл только на ресурсном допуске; отчёт сохраняется неизменным.
+SHA отказного отчёта:
+`04bb1055178cc8161bb0a78396ad9413623f9b98994a106117761b7222ce2c6f`.
+Повторная проверка манифеста после отказа прошла с exit 0.
+
+До нового smoke зафиксирован один ресурсный вариант:
+FP32 full fine-tuning, gradient checkpointing с `use_reentrant=False`,
+microbatch 4, accumulation 8, прежний лимит и два optimizer steps.
+Новый отчёт — `artifacts/stronger_encoder_setup/smoke_checkpointing.json`.
+Старый отчёт не перезаписывается. Настройка по F1 отсутствует.
+
+Техническая ресурсная лестница фиксирована до запуска: FP32 full fine-tuning,
+AdamW `foreach=False`, microbatch 8 с accumulation 4;
+при OOM или превышении лимита — свежая модель, microbatch 4 с accumulation 8.
+Оба режима имеют effective batch 32 и два optimizer steps.
+Предел каждого профиля: минимум 80% всей VRAM и 90% свободной VRAM
+перед загрузкой модели; проверяются allocated и reserved peaks.
+При отказе обоих профилей CV не запускается.
 
 Родитель отдельно сверил публичные метаданные pinned revision:
 <https://huggingface.co/api/models/BAAI/bge-m3/revision/5617a9f61b028005a4858fdac845db406aefb181?blobs=true>.
