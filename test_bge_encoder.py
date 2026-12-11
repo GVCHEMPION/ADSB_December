@@ -11,6 +11,7 @@ from torch.nn import functional as F
 import bge_encoder
 import bge_smoke
 import encoder
+import encoder_trial
 
 
 class TinyEncoder(torch.nn.Module):
@@ -133,12 +134,12 @@ class SettingsTests(unittest.TestCase):
 
 class TrainTests(unittest.TestCase):
     def test_accumulation_gradients_match_full_batch(self):
-        for count in (32, 12):
+        for count in (32, 12, 13):
             with self.subTest(count=count):
                 data = make_data(count)
                 model = price_model()
                 recorder = GradRecorder(model)
-                with patch.object(bge_smoke, "make_optimizer", return_value=recorder):
+                with patch.object(bge_encoder, "make_optimizer", return_value=recorder):
                     bge_encoder.train_model(model, data, "cpu", epochs=1, seed=7)
                 expected = full_batch_grads(price_model(), data, shuffled(count, 7))
                 self.assertEqual(recorder.steps, 1)
@@ -146,13 +147,13 @@ class TrainTests(unittest.TestCase):
                     torch.testing.assert_close(actual, want, rtol=1e-5, atol=1e-7)
 
     def test_optimizer_update_matches_full_batch(self):
-        for count in (32, 20):
+        for count in (32, 20, 7):
             with self.subTest(count=count):
                 data = make_data(count)
                 model = price_model()
                 bge_encoder.train_model(model, data, "cpu", epochs=1, seed=7)
                 reference = price_model()
-                optimizer = bge_smoke.make_optimizer(reference)
+                optimizer = bge_encoder.make_optimizer(reference)
                 optimizer.zero_grad(set_to_none=True)
                 batch, labels = data.batch(shuffled(count, 7), "cpu")
                 F.binary_cross_entropy_with_logits(reference(**batch), labels).backward()
@@ -165,12 +166,47 @@ class TrainTests(unittest.TestCase):
     def test_one_step_and_one_zero_grad_per_effective_batch(self):
         data = make_data(40)
         optimizer = EventOptimizer()
-        with patch.object(bge_smoke, "make_optimizer", return_value=optimizer):
+        with patch.object(bge_encoder, "make_optimizer", return_value=optimizer):
             history = bge_encoder.train_model(price_model(), data, "cpu",
                                               epochs=1, seed=3)
         self.assertEqual(optimizer.events, ["zero", "step", "zero", "step"])
         self.assertEqual(history[0]["optimizer_steps"], 2)
         self.assertEqual(history[0]["candidates"], 40)
+
+    def test_optimizer_reads_local_settings_only(self):
+        legacy = encoder_trial.SETTINGS
+        original = dict(legacy)
+        try:
+            legacy.update({"encoder_lr": 0.5, "head_lr": 0.5, "weight_decay": 0.5})
+            optimizer = bge_encoder.make_optimizer(price_model())
+        finally:
+            legacy.clear()
+            legacy.update(original)
+        self.assertEqual([group["lr"] for group in optimizer.param_groups],
+                         [2e-5, 3e-4])
+        self.assertEqual(optimizer.param_groups[0]["weight_decay"], 0.01)
+        self.assertEqual(optimizer.param_groups[1]["weight_decay"], 0.01)
+        self.assertFalse(optimizer.param_groups[0]["foreach"])
+
+    def test_gradients_freed_after_training(self):
+        model = price_model()
+        bge_encoder.train_model(model, make_data(8), "cpu", epochs=1)
+        self.assertTrue(all(parameter.grad is None for parameter in model.parameters()))
+
+    def test_gradients_freed_after_failure(self):
+        model = price_model()
+        seen = []
+
+        def fail(actual):
+            seen.append(any(parameter.grad is not None
+                            for parameter in actual.parameters()))
+            raise ValueError("boom")
+
+        with patch.object(bge_encoder, "check_gradients", side_effect=fail):
+            with self.assertRaises(ValueError):
+                bge_encoder.train_model(model, make_data(4), "cpu", epochs=1)
+        self.assertEqual(seen, [True])
+        self.assertTrue(all(parameter.grad is None for parameter in model.parameters()))
 
     def test_each_epoch_covers_all_candidates_once(self):
         data = make_data(70)
@@ -264,6 +300,7 @@ class LoaderTests(unittest.TestCase):
         self.assertNotIn("torch.load", source)
         self.assertNotIn("pickle", source)
         self.assertNotIn("from_pretrained", source)
+        self.assertNotIn("bge_smoke.make_optimizer", source)
 
 
 class TrainBgeTests(unittest.TestCase):

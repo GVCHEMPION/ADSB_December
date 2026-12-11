@@ -28,6 +28,15 @@ def cuda_device(device):
     return torch.device(device).type == "cuda" and torch.cuda.is_available()
 
 
+def make_optimizer(model):
+    return torch.optim.AdamW(
+        [
+            {"params": list(model.encoder.parameters()), "lr": SETTINGS["encoder_lr"]},
+            {"params": list(model.head.parameters()), "lr": SETTINGS["head_lr"]},
+        ],
+        weight_decay=SETTINGS["weight_decay"], foreach=False)
+
+
 def check_gradients(model):
     head = [parameter.grad for parameter in model.head.parameters()]
     if not head or any(gradient is None for gradient in head):
@@ -51,7 +60,7 @@ def train_model(model, data, device, epochs=SETTINGS["epochs"], seed=SETTINGS["s
         raise ValueError("No training candidates")
     order = list(range(len(data.candidates)))
     rng = random.Random(seed)
-    optimizer = bge_smoke.make_optimizer(model)
+    optimizer = make_optimizer(model)
     if cuda_device(device):
         torch.cuda.reset_peak_memory_stats(device)
     history = []
@@ -94,6 +103,7 @@ def train_model(model, data, device, epochs=SETTINGS["epochs"], seed=SETTINGS["s
             print(f"epoch {epoch}/{epochs} loss {entry['loss']:.6f} "
                   f"optimizer_steps {steps}", flush=True)
     finally:
+        model.zero_grad(set_to_none=True)
         del optimizer
         gc.collect()
         if cuda_device(device):
