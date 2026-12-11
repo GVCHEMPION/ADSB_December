@@ -54,7 +54,7 @@ function Test-FoldReady {
     $models = @($data.models.PSObject.Properties)
     if ($models.Count -ne 15) { return $false }
     foreach ($model in $models) {
-        $relative = [string]$model.Value
+        $relative = [string]$model.Name
         if (-not $relative) { return $false }
         $file = Join-Path $folder $relative
         if (-not (Test-UnderRoot $file $folder)) { return $false }
@@ -109,17 +109,17 @@ function Complete-Pause {
     param([string]$Root, [string]$StartedAt)
     if (Get-SuccessfulPause $Root) {
         Write-Receipt $Root "paused" $StartedAt $false $null "already paused per actions.jsonl"
-        Write-Output "fold 3 ready; pause already recorded for PID $BindPid"
+        Write-Host "fold 3 ready; pause already recorded for PID $BindPid"
         return 0
     }
     $result = Invoke-BoundPause $Root
     if ($result.ReturnCode -eq 0) {
         Write-Receipt $Root "paused" $StartedAt $false 0 $result.Output
-        Write-Output "fold 3 ready; pause recorded for PID $BindPid"
+        Write-Host "fold 3 ready; pause recorded for PID $BindPid"
         return 0
     }
     Write-Receipt $Root "failed" $StartedAt $false $result.ReturnCode $result.Output
-    Write-Output "pause failed with exit $($result.ReturnCode): $($result.Output)"
+    Write-Host "pause failed with exit $($result.ReturnCode): $($result.Output)"
     return 1
 }
 
@@ -130,16 +130,25 @@ function Invoke-SelfTest {
         $cv = Join-Path $base "artifacts\bge_m3\cv"
         $folder = Join-Path $cv "fold_3"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        $modelPaths = @(
+            "ranker.pt", "body/inner_0.pkl", "body/inner_1.pkl", "body/inner_2.pkl",
+            "body/full.pkl", "head_0/cb_0.pkl", "head_0/cb_1.pkl", "head_0/head.pt",
+            "head_1/cb_0.pkl", "head_1/cb_1.pkl", "head_1/head.pt",
+            "head_2/cb_0.pkl", "head_2/cb_1.pkl", "head_2/head.pt", "full.pt"
+        )
+        $hash = "0" * 64
         $models = [ordered]@{}
-        0..14 | ForEach-Object {
-            $name = "model_{0:D2}.bin" -f $_
-            Set-Content -LiteralPath (Join-Path $folder $name) -Value "x"
-            $models[$name] = $name
+        foreach ($relative in $modelPaths) {
+            $modelFile = Join-Path $folder $relative
+            New-Item -ItemType Directory -Path (Split-Path -Parent $modelFile) -Force | Out-Null
+            Set-Content -LiteralPath $modelFile -Value "x"
+            $models[$relative] = $hash
         }
         $foldPath = Join-Path $folder "fold.json"
         $inventory = [ordered]@{ encoder = 1; cb = 10; heads = 4; total = 15 }
         [ordered]@{ fold = 3; inventory = $inventory; models = $models } |
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $foldPath -Encoding utf8
+        $results += @{ Name = "real-shaped path map"; Pass = (Test-FoldReady $foldPath $cv) }
         $results += @{ Name = "valid fold3"; Pass = (Test-FoldReady $foldPath $cv) }
         Set-Content -LiteralPath $foldPath -Value '{"fold":3,' -Encoding utf8
         $results += @{ Name = "partial json"; Pass = (-not (Test-FoldReady $foldPath $cv)) }
@@ -148,12 +157,14 @@ function Invoke-SelfTest {
         $results += @{ Name = "missing inventory"; Pass = (-not (Test-FoldReady $foldPath $cv)) }
         [ordered]@{ fold = 3; inventory = $inventory; models = $models } |
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $foldPath -Encoding utf8
-        Remove-Item -LiteralPath (Join-Path $folder "model_00.bin")
+        Remove-Item -LiteralPath (Join-Path $folder "body/inner_0.pkl")
         $results += @{ Name = "missing model file"; Pass = (-not (Test-FoldReady $foldPath $cv)) }
-        Set-Content -LiteralPath (Join-Path $folder "model_00.bin") -Value "x"
+        Set-Content -LiteralPath (Join-Path $folder "body/inner_0.pkl") -Value "x"
         $escapeModels = [ordered]@{}
-        foreach ($item in $models.GetEnumerator()) { $escapeModels[$item.Key] = $item.Value }
-        $escapeModels["model_00.bin"] = "..\..\escape.bin"
+        foreach ($item in $models.GetEnumerator()) {
+            if ($item.Key -ne "ranker.pt") { $escapeModels[$item.Key] = $item.Value }
+        }
+        $escapeModels["..\..\escape.bin"] = $hash
         [ordered]@{ fold = 3; inventory = $inventory; models = $escapeModels } |
             ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $foldPath -Encoding utf8
         $results += @{ Name = "path escape"; Pass = (-not (Test-FoldReady $foldPath $cv)) }
@@ -172,6 +183,19 @@ function Invoke-SelfTest {
         $probe.EnableRaisingEvents = $false
         Unregister-Event -SourceIdentifier $probeId -ErrorAction SilentlyContinue
         $probe.Dispose()
+
+        function Get-SuccessfulPause { param([string]$Root) return $false }
+        function Invoke-BoundPause {
+            param([string]$Root)
+            return @{ ReturnCode = 0; Output = "synthetic ok" }
+        }
+        $receiptRoot = Join-Path $base "receipt"
+        New-Item -ItemType Directory -Path (Join-Path $receiptRoot "artifacts\pause_control") -Force | Out-Null
+        $pauseCode = Complete-Pause $receiptRoot "2026-01-01T00:00:00Z"
+        $receipt = Get-Content -LiteralPath (Join-Path $receiptRoot "artifacts\pause_control\fold_pause_watch.json") -Raw |
+            ConvertFrom-Json
+        $results += @{ Name = "complete-pause returns int 0"; Pass = (
+            $pauseCode -is [int] -and $pauseCode -eq 0 -and $receipt.state -eq "paused") }
     } finally {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -198,7 +222,6 @@ if (-not (Test-Path -LiteralPath $cvRoot)) {
     exit 1
 }
 $expectedPath = Join-Path (Join-Path $cvRoot "fold_$ExpectedFold") "fold.json"
-$registrations = @()
 $watcher = New-Object System.IO.FileSystemWatcher
 try {
     $watcher.Path = $cvRoot
@@ -207,12 +230,15 @@ try {
     $watcher.NotifyFilter = [System.IO.NotifyFilters]::FileName -bor
         [System.IO.NotifyFilters]::LastWrite -bor [System.IO.NotifyFilters]::Size
     foreach ($eventName in @("Created", "Changed", "Renamed", "Error")) {
-        $registrations += Register-ObjectEvent -InputObject $watcher -EventName $eventName `
-            -SourceIdentifier "foldwatch.$($eventName.ToLower())"
+        Register-ObjectEvent -InputObject $watcher -EventName $eventName `
+            -SourceIdentifier "foldwatch.$($eventName.ToLower())" | Out-Null
     }
     $watcher.EnableRaisingEvents = $true
     Write-Receipt $root "armed" $startedAt $true $null "waiting for fold_$ExpectedFold\fold.json"
-    if (Test-FoldReady $expectedPath $cvRoot) { exit (Complete-Pause $root $startedAt) }
+    if (Test-FoldReady $expectedPath $cvRoot) {
+        $pauseCode = Complete-Pause $root $startedAt
+        exit $pauseCode
+    }
 
     $deadline = [DateTime]::UtcNow.AddHours($ExpectedDeadlineHours)
     while ($true) {
@@ -234,12 +260,15 @@ try {
         $changed = [string]$event.SourceEventArgs.FullPath
         if (-not $changed -or -not (Test-UnderRoot $changed $cvRoot)) { continue }
         if ($changed -ne $expectedPath) { continue }
-        if (Test-FoldReady $expectedPath $cvRoot) { exit (Complete-Pause $root $startedAt) }
+        if (Test-FoldReady $expectedPath $cvRoot) {
+            $pauseCode = Complete-Pause $root $startedAt
+            exit $pauseCode
+        }
     }
 } finally {
     $watcher.EnableRaisingEvents = $false
-    foreach ($registration in $registrations) {
-        Unregister-Event -SourceIdentifier $registration.Name -ErrorAction SilentlyContinue
+    foreach ($eventName in @("Created", "Changed", "Renamed", "Error")) {
+        Unregister-Event -SourceIdentifier "foldwatch.$($eventName.ToLower())" -ErrorAction SilentlyContinue
     }
     foreach ($eventName in @("created", "changed", "renamed", "error")) {
         Remove-Event -SourceIdentifier "foldwatch.$eventName" -ErrorAction SilentlyContinue
