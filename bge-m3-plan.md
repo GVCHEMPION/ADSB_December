@@ -82,7 +82,15 @@ ONNX, sparse/colbert heads, изображения и дубли весов не
 6. Smoke/CV загружают только проверенный локальный safetensors.
 
 Альтернатива — другой энкодер с исходно опубликованным safetensors.
-До решения пользователя загрузки и конвертации BGE-M3 нет.
+Пользователь выбрал «Конвертировать BGE-M3 (Recommended)».
+Разрешены pinned загрузка, проверка хешей и строгая CPU-конвертация.
+Небезопасный fallback и добавление safe globals запрещены.
+Реальный запуск `bge_setup.py` выполняется с `CUDA_VISIBLE_DEVICES=-1`,
+`OMP_NUM_THREADS=4`, `MKL_NUM_THREADS=4`.
+Лог: `artifacts/stronger_encoder_setup/download_convert.log`.
+Focused-проверка подготовки: `python -m unittest test_bge_setup -q`,
+11 тестов OK; `python check_no_comments.py` и `git diff --check`, exit 0.
+Итог загрузки и конвертации пока не подтверждён.
 
 Родитель отдельно сверил публичные метаданные pinned revision:
 <https://huggingface.co/api/models/BAAI/bge-m3/revision/5617a9f61b028005a4858fdac845db406aefb181?blobs=true>.
