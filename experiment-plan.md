@@ -192,6 +192,15 @@ Fit-report SHA:
 `4d5848411764fac15c5fe0ad6cb4dff0059cc75c465b43ab4d4107e37e1d883b`.
 Frozen source/protocol и все семь прежних answer-файлов неизменны.
 Val/test ещё не запускались; GPU передан независимому fit-аудитору.
+Независимый final fit-аудит прошёл с exit 0.
+Проверены 15 моделей, BGE tune replay дал измеренный max abs 0.0;
+fit identities/metadata, 131 matrix, все OOF/head нормы/пороги совпали.
+Fit audit SHA:
+`8dbd050ac2fe96ee4f96dcfa9e2b7f7e16dd8bd16b871db787b3babadd7e5b01`.
+Лог: `artifacts/bge_final_setup/fit_independent_audit.log`.
+После подтверждения audit hash запущена единственная команда
+`bge_final.py val`, лог `artifacts/bge_final_setup/val.log`.
+Новых val-результатов пока нет; повторный запуск запрещён.
 Из-за интервала проверки пятый fold может успеть начать работу;
 его состояние остаётся в памяти при OS-паузе. VRAM не освобождается.
 
