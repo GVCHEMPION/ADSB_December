@@ -148,7 +148,21 @@ stdout `Process 26492 resumed.`.
 SHA `9fb551185571922c113d8810b7a9029b15262acc34f3d3010d4d46883766d19e`.
 GPU передан единственному audit lane для полного neural replay
 и пересчёта downstream цепочки. Val/test/final-fit не запускались.
-CV завершён; выполняется независимый аудит.
+Независимый GPU-аудит завершён с exit 0.
+Проверены 75/75 моделей, все пять neural replay дали измеренный max abs 0.0.
+Матрицы 131, CB/head OOF, fit-only normalization, пороги, прогнозы,
+pooled метрики, 99% interval и все допуски воспроизведены.
+Прирост CV подтверждён: macro +0.01692321338011138,
+Services +0.023437477856416034, все пять folds и все категории улучшились.
+Services: correct prices 431 (+21 к v4), false price 159 (-2),
+false NONE 79 (-22), wrong price 49 (+1).
+Аудит `artifacts/bge_m3/cv/audit.json`,
+SHA `a98b4b3420a7475b371cdbab4655946c0be85518ddd98093b215391db7afc95a`.
+Лог `artifacts/stronger_encoder_setup/bge_independent_audit.log`.
+Хеши audit/log/Services JSON и всех прежних CSV повторно проверены.
+BGE-M3 прошёл train-допуск; val и платформенный прирост пока не подтверждены.
+Лучший qualified release-кандидат сохраняется v4 до нового final-fit/val.
+GPU-задачи CV и аудита завершены.
 Из-за интервала проверки пятый fold может успеть начать работу;
 его состояние остаётся в памяти при OS-паузе. VRAM не освобождается.
 
