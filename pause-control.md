@@ -72,6 +72,10 @@ Watcher завершил работу 12 декабря 2026 в 02:50:29 МСК,
 Receipt теперь state=paused, pause_pending=false.
 Все 15 файлов моделей четвёртого fold проверены.
 Без отдельной команды пользователя resume не выполняется.
+Пользователь дал команду «Продолжай».
+12 декабря 2026 в 15:21:46 МСК выполнен bound resume PID 26492,
+exit 0, stdout `Process 26492 resumed.`; запись сохранена в actions.jsonl.
+Автоматический watcher завершён ранее и повторную pause не выполняет.
 Лог: `artifacts/pause_control/fold_pause_watch.log`.
 Текущее состояние: `artifacts/pause_control/fold_pause_watch.json`.
 
