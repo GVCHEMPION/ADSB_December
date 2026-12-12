@@ -197,7 +197,8 @@ class StateTests(unittest.TestCase):
                 final, "bge_cv_binding", return_value=parts["cv"]), patch.object(
                 final.chain_final, "require_v3", return_value=({}, {}, {})), patch.object(
                 final.chain_final, "frozen_state", return_value=parts["chain_final"]), patch.object(
-                final, "v4_control_hashes", return_value=parts["v4"]):
+                final, "v4_control_hashes", return_value=parts["v4"]), patch.object(
+                final, "require_bge_cv", return_value=parts["cv"]):
             state = final.frozen_state({})
             final.check_state(state, {})
         self.assertEqual(state["base"], parts["chain_final"])
@@ -216,11 +217,25 @@ class StateTests(unittest.TestCase):
                 final, "bge_cv_binding", return_value={"c": "sha"}), patch.object(
                 final.chain_final, "require_v3", return_value=({}, {}, {})), patch.object(
                 final.chain_final, "frozen_state", return_value={"d": "sha"}), patch.object(
-                final, "v4_control_hashes", return_value={"e": "sha"}):
+                final, "v4_control_hashes", return_value={"e": "sha"}), patch.object(
+                final, "require_bge_cv", return_value={"c": "sha"}):
             state = final.frozen_state({})
             calls["sources"] = {"a": "changed"}
             with self.assertRaisesRegex(ValueError, "state changed"):
                 final.check_state(state, {})
+
+    def test_check_state_runs_live_cv_guard_before_frozen_compare(self):
+        calls = []
+
+        def guard(context):
+            calls.append(context)
+            raise ValueError("BGE-M3 CV input or source state changed")
+
+        with patch.object(final, "require_bge_cv", side_effect=guard), patch.object(
+                final, "frozen_state", return_value={"s": 1}):
+            with self.assertRaisesRegex(ValueError, "state changed"):
+                final.check_state({"s": 1}, {"rows": []})
+        self.assertEqual(calls, [{"rows": []}])
 
 
 class PrepareTests(unittest.TestCase):

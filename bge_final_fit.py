@@ -133,6 +133,7 @@ def frozen_state(context):
 
 
 def check_state(state, context):
+    require_bge_cv(context)
     if frozen_state(context) != state:
         raise ValueError("Frozen BGE final input or source state changed")
 
