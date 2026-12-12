@@ -170,7 +170,8 @@ def prepare_submission(candidate=CANDIDATE):
 def require_val_passed(output, fit_report):
     output = Path(output)
     report = read_json(output / "val_report.json")
-    if report.get("phase") != "val_evaluated" or report.get("selected") != WINNER:
+    if (report.get("protocol") != PROTOCOL or report.get("phase") != "val_evaluated"
+            or report.get("selected") != WINNER):
         raise ValueError("BGE final validation report differs")
     if report.get("passed") is not True:
         raise ValueError("BGE final validation did not pass")

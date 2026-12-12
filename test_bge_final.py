@@ -73,6 +73,7 @@ def fit_report_payload():
 
 def val_report_payload(fit_report, output, protected, passed=True):
     return {
+        "protocol": trial.PROTOCOL,
         "phase": "val_evaluated", "complete": True, "selected": trial.WINNER,
         "passed": passed, "thresholds": fit_report["thresholds"],
         "model_sha256": fit_report["model_sha256"],
@@ -322,7 +323,7 @@ class DriftTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trial.check_fit_bindings(output, report)
 
-    def test_validation_report_threshold_and_model_drift_blocks(self):
+    def test_validation_report_protocol_threshold_and_model_drift_blocks(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
             fit_report = fit_report_payload()
@@ -338,6 +339,14 @@ class DriftTests(unittest.TestCase):
                     json.dumps(report), encoding="utf-8")
                 self.assertEqual(
                     trial.require_val_passed(output, fit_report), report)
+                wrong = dict(report)
+                wrong["protocol"] = "other-stage"
+                (output / "val_report.json").write_text(
+                    json.dumps(wrong), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    trial.require_val_passed(output, fit_report)
+                (output / "val_report.json").write_text(
+                    json.dumps(report), encoding="utf-8")
                 drifted = dict(fit_report)
                 drifted["thresholds"] = {"Goods": 0.4}
                 with self.assertRaises(ValueError):
@@ -451,7 +460,7 @@ class ValPipelineTests(unittest.TestCase):
             self.assertIn(("metrics", True), seen)
             self.assertEqual(seen[0], "val")
             self.assertTrue(report["passed"])
-            self.assertEqual(list(report["metrics"]), ["macro_f1", *VERTICALS])
+            self.assertEqual(set(report["metrics"]), {"macro_f1", *VERTICALS})
             self.assertEqual(report["prior_metrics"], prior_metrics())
             self.assertTrue((output / "val_report.json").exists())
             self.assertTrue((output / "val_started.json").exists())
