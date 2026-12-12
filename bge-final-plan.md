@@ -37,6 +37,17 @@ Transport 0.9239427012278308. Прирост macro к v4 +0.01692321338011138,
   neural tune replay, fit identities, все 15 моделей,
   OOF/нормализация/пороги и отсутствие val/test prediction.
 
+Независимый TEMP-аудитор создаёт `artifacts/bge_m3_final/fit_audit.json`.
+Минимальные поля имеют плоскую структуру:
+`verified=true`, `fit_report_sha256`, `models_checked=15`,
+`encoder_max_abs` в диапазоне [0; 1e-6], `val_evaluated=false`,
+`test_predictions_generated=false`.
+CV-аудит с вложенным `evidence` не заменяет этот fit-аудит.
+До появления такого файла val не запускается.
+Протокол fit — `bge-m3-final-v1`, отдельный протокол release —
+`bge-m3-final-release-v1`; стадии связаны хешами fit-плана,
+fit-отчёта, моделей, исходников и fit-аудита.
+
 ## Единственная val-проверка
 
 Новые val-результаты создаются только после fit-аудита.
