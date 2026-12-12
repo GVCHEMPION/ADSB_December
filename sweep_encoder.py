@@ -1,13 +1,15 @@
 import gc
 import inspect
+import json
 import math
 import random
 import re
+from pathlib import Path
 
 import torch
 from torch import nn
 from torch.nn import functional as F
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoConfig, AutoModel, AutoTokenizer, PreTrainedTokenizerFast
 
 import bge_encoder
 import encoder
@@ -16,11 +18,43 @@ MARKERS = ("[PRICE]", "[/PRICE]")
 AUX_WEIGHT = 0.25
 ALLOWED_WEIGHT = re.compile(r"^(?:pooler|decoder|classifier|lm_head|head)(?:\.|$)")
 PROBE = ("Товары: 100", "Продавец: [PRICE]100[/PRICE]")
+TOKENIZER_BACKEND = "TokenizersBackend"
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def is_backend_tokenizer(path):
+    settings = Path(path) / "tokenizer_config.json"
+    return settings.is_file() and read_json(settings).get("tokenizer_class") == TOKENIZER_BACKEND
+
+
+def load_backend_tokenizer(path):
+    if not (Path(path) / "tokenizer.json").is_file():
+        raise ValueError("Backend tokenizer checkpoint lacks tokenizer.json")
+    return PreTrainedTokenizerFast.from_pretrained(str(path), local_files_only=True)
+
+
+def check_backend_tokenizer(tokenizer):
+    special = [tokenizer.pad_token_id, tokenizer.unk_token_id, tokenizer.cls_token_id,
+               tokenizer.sep_token_id, tokenizer.mask_token_id]
+    if any(value is None for value in special) or len(set(special)) != 5:
+        raise ValueError("Unexpected special tokens in backend tokenizer")
+    ids = tokenizer(*PROBE)["input_ids"]
+    if ids[0] != tokenizer.cls_token_id or ids[-1] != tokenizer.sep_token_id:
+        raise ValueError("Backend tokenizer does not format paired input")
 
 
 def load_tokenizer(path):
-    tokenizer = AutoTokenizer.from_pretrained(
-        str(path), local_files_only=True, trust_remote_code=False, use_fast=True)
+    path = Path(path)
+    backend = is_backend_tokenizer(path)
+    if backend:
+        tokenizer = load_backend_tokenizer(path)
+    else:
+        tokenizer = AutoTokenizer.from_pretrained(
+            str(path), local_files_only=True, trust_remote_code=False, use_fast=True)
     if not tokenizer.is_fast:
         raise ValueError("A fast tokenizer is required")
     tokenizer.add_special_tokens({"additional_special_tokens": list(MARKERS)})
@@ -28,7 +62,45 @@ def load_tokenizer(path):
     if (any(not isinstance(value, int) or value == tokenizer.unk_token_id for value in ids)
             or ids[0] == ids[1]):
         raise ValueError("Price markers are not distinct vocabulary entries")
+    if backend:
+        check_backend_tokenizer(tokenizer)
     return tokenizer, ids
+
+
+def reconcile_modernbert(config, raw):
+    layers = raw.get("layer_types")
+    if layers is not None:
+        every = int(config.global_attn_every_n_layers)
+        expected = ["full_attention" if index % every == 0 else "sliding_attention"
+                    for index in range(int(config.num_hidden_layers))]
+        if list(layers) != expected:
+            raise ValueError("Unsupported ModernBert layer_types layout")
+        config.layer_types = list(layers)
+    rope = raw.get("rope_parameters")
+    if rope is not None:
+        full = rope.get("full_attention")
+        sliding = rope.get("sliding_attention")
+        if not isinstance(full, dict) or not isinstance(sliding, dict):
+            raise ValueError("ModernBert rope_parameters need full_attention and sliding_attention")
+        if "rope_theta" not in full or "rope_theta" not in sliding:
+            raise ValueError("ModernBert rope_parameters lack rope_theta")
+        if any(part.get("rope_type", "default") != "default" for part in (full, sliding)):
+            raise ValueError("Unsupported ModernBert rope type")
+        config.global_rope_theta = float(full["rope_theta"])
+        config.local_rope_theta = float(sliding["rope_theta"])
+        config.rope_parameters = dict(rope)
+
+
+def load_config(path):
+    raw = read_json(Path(path) / "config.json")
+    if raw.get("model_type") != "modernbert":
+        return None
+    if "rope_parameters" not in raw and "layer_types" not in raw:
+        return None
+    config = AutoConfig.from_pretrained(
+        str(path), local_files_only=True, trust_remote_code=False)
+    reconcile_modernbert(config, raw)
+    return config
 
 
 def check_loading_info(info):
@@ -101,9 +173,11 @@ class SweepPriceModel(encoder.PriceModel):
 def build(path, device="cpu", seed=2841, auxiliary=False):
     torch.manual_seed(seed)
     tokenizer, marker_ids = load_tokenizer(path)
+    config = load_config(path)
+    extra = {} if config is None else {"config": config}
     base, info = AutoModel.from_pretrained(
         str(path), local_files_only=True, trust_remote_code=False,
-        use_safetensors=True, output_loading_info=True)
+        use_safetensors=True, output_loading_info=True, **extra)
     check_loading_info(info)
     if hasattr(base.config, "reference_compile"):
         base.config.reference_compile = False

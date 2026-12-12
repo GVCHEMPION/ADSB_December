@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import torch
 from safetensors.torch import load_file, save_file
-from tokenizers import Tokenizer, models, pre_tokenizers
+from tokenizers import Tokenizer, models, pre_tokenizers, processors
 from torch.nn import functional as F
 from transformers import (ModernBertConfig, ModernBertForMaskedLM, ModernBertModel,
                           PreTrainedTokenizerFast, XLMRobertaConfig, XLMRobertaModel)
@@ -26,6 +26,10 @@ def save_tokenizer(path, model_input_names):
         models.WordLevel({word: index for index, word in enumerate(WORDS)},
                          unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    backend.post_processor = processors.TemplateProcessing(
+        single="[CLS] $A [SEP]",
+        pair="[CLS] $A [SEP] $B [SEP]",
+        special_tokens=[("[CLS]", WORDS.index("[CLS]")), ("[SEP]", WORDS.index("[SEP]"))])
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]",
         cls_token="[CLS]", sep_token="[SEP]", mask_token="[MASK]",
@@ -36,6 +40,13 @@ def save_tokenizer(path, model_input_names):
 def save_model(path, config, model_class):
     path.mkdir(parents=True, exist_ok=True)
     model_class(config).save_pretrained(path)
+
+
+def patch_json(path, name, updates):
+    file = path / name
+    data = json.loads(file.read_text(encoding="utf-8"))
+    data.update(updates)
+    file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 def xlm_config(vocab):
@@ -104,10 +115,46 @@ class Fixtures(unittest.TestCase):
         cls.modern_compiled = root / "modern-compiled"
         save_model(cls.modern_compiled, modern_config(len(WORDS) + 3), ModernBertModel)
         save_tokenizer(cls.modern_compiled, typed_names)
-        config = json.loads((cls.modern_compiled / "config.json").read_text(encoding="utf-8"))
-        config["reference_compile"] = True
-        (cls.modern_compiled / "config.json").write_text(
-            json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        patch_json(cls.modern_compiled, "config.json", {"reference_compile": True})
+
+        cls.modern_backend = root / "modern-backend"
+        save_model(cls.modern_backend, modern_config(len(WORDS) + 3), ModernBertModel)
+        save_tokenizer(cls.modern_backend, typed_names)
+        patch_json(cls.modern_backend, "tokenizer_config.json",
+                   {"tokenizer_class": "TokenizersBackend"})
+
+        cls.modern_unknown = root / "modern-unknown"
+        save_model(cls.modern_unknown, modern_config(len(WORDS) + 3), ModernBertModel)
+        save_tokenizer(cls.modern_unknown, typed_names)
+        patch_json(cls.modern_unknown, "tokenizer_config.json",
+                   {"tokenizer_class": "MissingTokenizerClass"})
+
+        cls.modern_rope = root / "modern-rope"
+        save_model(cls.modern_rope, modern_config(len(WORDS) + 3), ModernBertModel)
+        save_tokenizer(cls.modern_rope, typed_names)
+        patch_json(cls.modern_rope, "config.json", {
+            "layer_types": ["full_attention"],
+            "rope_parameters": {
+                "full_attention": {"rope_theta": 123456.0, "rope_type": "default"},
+                "sliding_attention": {"rope_theta": 321.0, "rope_type": "default"},
+            },
+        })
+
+        cls.modern_bad_layers = root / "modern-bad-layers"
+        save_model(cls.modern_bad_layers, modern_config(len(WORDS) + 3), ModernBertModel)
+        save_tokenizer(cls.modern_bad_layers, typed_names)
+        patch_json(cls.modern_bad_layers, "config.json",
+                   {"layer_types": ["sliding_attention"]})
+
+        cls.modern_bad_rope = root / "modern-bad-rope"
+        save_model(cls.modern_bad_rope, modern_config(len(WORDS) + 3), ModernBertModel)
+        save_tokenizer(cls.modern_bad_rope, typed_names)
+        patch_json(cls.modern_bad_rope, "config.json", {
+            "rope_parameters": {
+                "full_attention": {"rope_theta": 160000.0, "rope_type": "default"},
+                "sliding_attention": {"rope_theta": 10000.0, "rope_type": "linear"},
+            },
+        })
 
     @classmethod
     def tearDownClass(cls):
@@ -150,6 +197,42 @@ class BuildTests(Fixtures):
         self.assertEqual(tuple(logits.shape), (1,))
         self.assertIsNone(auxiliary)
         self.assertTrue(bool(torch.isfinite(logits).all()))
+
+    def test_backend_tokenizer_class_loads_local_json(self):
+        tokenizer, model = sweep_encoder.build(self.modern_backend, "cpu", 5)
+        self.assertIsNone(model.aux_head)
+        self.assertEqual(tokenizer.model_input_names, ["input_ids", "attention_mask"])
+        self.assertEqual(tokenizer.pad_token_id, 0)
+        self.assertEqual(len({tokenizer.cls_token_id, tokenizer.sep_token_id}), 2)
+        self.assertEqual(int(model.encoder.get_input_embeddings().weight.shape[0]),
+                         len(WORDS) + 3)
+
+    def test_unknown_tokenizer_class_still_rejected(self):
+        with self.assertRaises(ValueError):
+            sweep_encoder.build(self.modern_unknown, "cpu", 5)
+
+    def test_resize_preserves_checkpoint_rows(self):
+        weights = load_file(self.modern_narrow / "model.safetensors")
+        key = next(name for name in weights if name.endswith("tok_embeddings.weight"))
+        _, model = sweep_encoder.build(self.modern_narrow, "cpu", 5)
+        rows = model.encoder.get_input_embeddings().weight
+        self.assertTrue(torch.equal(rows[:len(WORDS)], weights[key]))
+        self.assertEqual(int(rows.shape[0]), len(WORDS) + 2)
+
+    def test_new_rope_parameters_reach_modernbert(self):
+        _, model = sweep_encoder.build(self.modern_rope, "cpu", 5)
+        config = model.encoder.config
+        self.assertEqual(config.global_rope_theta, 123456.0)
+        self.assertEqual(config.local_rope_theta, 321.0)
+        self.assertEqual(config.layer_types, ["full_attention"])
+
+    def test_inconsistent_layer_types_are_rejected(self):
+        with self.assertRaises(ValueError):
+            sweep_encoder.build(self.modern_bad_layers, "cpu", 5)
+
+    def test_unsupported_rope_type_is_rejected(self):
+        with self.assertRaises(ValueError):
+            sweep_encoder.build(self.modern_bad_rope, "cpu", 5)
 
     def test_modernbert_accepts_unused_mlm_head(self):
         _, model = sweep_encoder.build(self.modern_mlm, "cpu", 5)
@@ -453,6 +536,8 @@ class SourceTests(unittest.TestCase):
             self.assertIn(needle, source)
         self.assertNotIn("torch.load", source)
         self.assertNotIn("pickle", source)
+        self.assertNotIn("except Exception", source)
+        self.assertIn("TokenizersBackend", source)
 
 
 if __name__ == "__main__":
