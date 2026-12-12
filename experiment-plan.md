@@ -173,6 +173,19 @@ GPU-задачи CV и аудита завершены.
 Старый `artifacts/submission_v4_candidate/` полностью сохраняется.
 Обновлённый вариант: `artifacts/submission_v4_bge_candidate/answer.csv`.
 Это кандидат ручной попытки №4; загрузка автоматически не выполняется.
+Final fit и release adapters сведены после независимого code review.
+Live input/model/tokenizer/annotation guard повторяется на каждой стадии.
+Общий settled-прогон: 795 тестов OK, comment/diff checks exit 0.
+Реальный settled preflight прошёл:
+encoder fit 16880 строк / 28240 кандидатов;
+tune 2979 строк / 4814 кандидатов, группы изолированы,
+все прежние ответы неизменны, val не запускалась.
+Логи: `artifacts/bge_final_setup/full_tests.log`,
+`preflight_settled.log`.
+Запущен единственный `bge_final.py fit` на GPU,
+лог `artifacts/bge_final_setup/fit.log`.
+Исходники четырёх final-модулей и `bge-final-plan.md` заморожены.
+Следующий этап после fit — независимый fit-аудит до val_started marker.
 Из-за интервала проверки пятый fold может успеть начать работу;
 его состояние остаётся в памяти при OS-паузе. VRAM не освобождается.
 
