@@ -122,7 +122,7 @@ def require_fit_audit(output, report):
         deviation = float(audit.get("encoder_max_abs"))
     except (TypeError, ValueError):
         raise ValueError("BGE final fit audit encoder deviation is missing") from None
-    if not math.isfinite(deviation) or deviation > 1e-6:
+    if not math.isfinite(deviation) or not 0.0 <= deviation <= 1e-6:
         raise ValueError("BGE final fit audit encoder deviation exceeds the limit")
     if audit.get("val_evaluated") is not False:
         raise ValueError("BGE final fit audit already evaluated validation")

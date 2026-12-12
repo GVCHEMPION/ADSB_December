@@ -147,7 +147,8 @@ class FitAuditTests(unittest.TestCase):
             self.assertEqual(trial.require_fit_audit(output, {}), audit)
             for key, value in (
                     ("fit_report_sha256", "other"), ("models_checked", 14),
-                    ("encoder_max_abs", 1e-5), ("val_evaluated", True),
+                    ("encoder_max_abs", 1e-5), ("encoder_max_abs", -1.0),
+                    ("val_evaluated", True),
                     ("test_predictions_generated", True), ("verified", False)):
                 broken = dict(audit)
                 broken[key] = value
@@ -155,6 +156,34 @@ class FitAuditTests(unittest.TestCase):
                     json.dumps(broken), encoding="utf-8")
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     trial.require_fit_audit(output, {})
+
+    def test_negative_encoder_deviation_blocks_before_marker_or_inference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            (output / "fit_report.json").write_text("{}", encoding="utf-8")
+            audit = {
+                "verified": True,
+                "fit_report_sha256": digest(output / "fit_report.json"),
+                "models_checked": 15,
+                "encoder_max_abs": -1.0,
+                "val_evaluated": False,
+                "test_predictions_generated": False,
+            }
+            (output / "fit_audit.json").write_text(
+                json.dumps(audit), encoding="utf-8")
+            context = MagicMock()
+            ranker = MagicMock()
+            with patch.object(trial, "require_fit_report",
+                              return_value=(fit_report_payload(), {})), patch.object(
+                    trial, "require_cv_passed"), patch.object(
+                    trial, "check_fit_bindings"), patch.object(
+                    trial, "load_context", context), patch.object(
+                    trial, "load_ranker", ranker):
+                with self.assertRaises(ValueError):
+                    trial.val(output)
+            self.assertFalse((output / "val_started.json").exists())
+            context.assert_not_called()
+            ranker.assert_not_called()
 
     def test_missing_audit_blocks_before_marker_context_or_inference(self):
         with tempfile.TemporaryDirectory() as folder:
