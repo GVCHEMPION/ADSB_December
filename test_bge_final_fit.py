@@ -46,7 +46,7 @@ def cv_bundle(directory, state):
     write_json(directory / "plan.json", plan)
     report = {
         "state_sha256": final.digest_map(state), "variant": bge_trial.VARIANT,
-        "passed": True, "model_inventory": dict(bge_trial.EXPECTED_INVENTORY),
+        "passed": True, "model_inventory": dict(final.CV_INVENTORY),
     }
     write_json(directory / "report.json", report)
     audit = {
@@ -71,6 +71,9 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual(len(final.MODEL_FILES), 14)
         self.assertEqual(len(final.ENCODER_FILES), 4)
         self.assertEqual(final.INVENTORY, {"encoder": 1, "cb": 10, "heads": 4, "total": 15})
+        self.assertEqual(final.CV_INVENTORY,
+                         {"encoder": 5, "cb": 50, "heads": 20, "total": 75})
+        self.assertEqual(final.CV_MODELS, 75)
         self.assertEqual(llm_stack.LLM_DIM, 131)
         self.assertEqual(final.PROTOCOL, "bge-m3-final-v1")
         self.assertEqual(final.VARIANT, "bge_m3_final")
@@ -150,12 +153,31 @@ class CvBindingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "state changed"):
                     final.require_bge_cv({})
 
+    def test_per_fold_inventory_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cv_bundle(folder, {"s": 1})
+            report_path = Path(folder) / "report.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report["model_inventory"] = dict(bge_trial.EXPECTED_INVENTORY)
+            write_json(report_path, report)
+            with patch.object(final, "BGE_CV", Path(folder)):
+                with self.assertRaisesRegex(ValueError, "inventory"):
+                    final.bge_cv_binding()
+
     def test_encoder_replay_tolerance_is_required(self):
         with tempfile.TemporaryDirectory() as folder:
             cv_bundle(folder, {"s": 1})
             audit_path = Path(folder) / "audit.json"
             audit = json.loads(audit_path.read_text(encoding="utf-8"))
             audit["evidence"]["encoder_max_abs"] = 1.0
+            write_json(audit_path, audit)
+            with patch.object(final, "BGE_CV", Path(folder)):
+                with self.assertRaisesRegex(ValueError, "replay tolerance"):
+                    final.bge_cv_binding()
+
+            cv_bundle(folder, {"s": 1})
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+            audit["encoder_tolerance"] = 1e-4
             write_json(audit_path, audit)
             with patch.object(final, "BGE_CV", Path(folder)):
                 with self.assertRaisesRegex(ValueError, "replay tolerance"):
