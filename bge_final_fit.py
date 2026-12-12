@@ -40,7 +40,9 @@ PROTOCOL = "bge-m3-final-v1"
 PROTOCOL_DOC = Path("bge-final-plan.md")
 SOURCES = ("bge_final_fit.py", "test_bge_final_fit.py", "bge_final.py", "test_bge_final.py")
 BGE_CV = bge_trial.OUTPUT / "cv"
-CV_MODELS = 75
+CV_INVENTORY = {name: value * bge_trial.FOLDS
+                for name, value in bge_trial.EXPECTED_INVENTORY.items()}
+CV_MODELS = CV_INVENTORY["total"]
 INVENTORY = {"encoder": 1, "cb": 10, "heads": 4, "total": 15}
 SETTINGS = dict(bge_encoder.SETTINGS)
 
@@ -74,7 +76,7 @@ def bge_cv_binding():
         raise ValueError("BGE-M3 CV report state hash differs")
     if report.get("variant") != bge_trial.VARIANT or report.get("passed") is not True:
         raise ValueError("BGE-M3 CV did not pass")
-    if report.get("model_inventory") != bge_trial.EXPECTED_INVENTORY:
+    if report.get("model_inventory") != CV_INVENTORY:
         raise ValueError("BGE-M3 CV model inventory differs")
     if audit.get("protocol") != bge_trial.PROTOCOL or audit.get("phase") != "independent_audit":
         raise ValueError("BGE-M3 CV audit differs")
@@ -84,7 +86,7 @@ def bge_cv_binding():
     tolerance = audit.get("encoder_tolerance")
     maximum = evidence.get("encoder_max_abs")
     if (not isinstance(tolerance, (int, float)) or not isinstance(maximum, (int, float))
-            or not 0.0 <= abs(maximum) <= tolerance):
+            or not 0.0 <= abs(maximum) <= tolerance <= 1e-6):
         raise ValueError("BGE-M3 CV encoder replay tolerance differs")
     if evidence.get("plan_sha256") != digest(BGE_CV / "plan.json"):
         raise ValueError("BGE-M3 CV audit plan hash differs")
@@ -421,7 +423,8 @@ def fit(output=OUTPUT):
         "model_sha256": model_hashes, "artifact_sha256": artifacts,
         "plan_sha256": digest(output / "fit_plan.json"),
         "state": state,
-        "scope": "fit on tune only; independent fit audit and validation not performed",
+        "scope": "encoder fit+control; chain fit on tune only; no validation or test "
+                 "evaluation; independent fit audit not performed",
     }
     exclusive_write(output / "fit_report.json", report)
     check_state(state, context)
