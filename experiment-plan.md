@@ -186,6 +186,12 @@ tune 2979 строк / 4814 кандидатов, группы изолиров�
 лог `artifacts/bge_final_setup/fit.log`.
 Исходники четырёх final-модулей и `bge-final-plan.md` заморожены.
 Следующий этап после fit — независимый fit-аудит до val_started marker.
+Финальный fit завершён с exit 0: три эпохи, 883 optimizer steps/эпоху.
+Сохранены 15 моделей (1 BGE encoder + 10 CB + 4 heads).
+Fit-report SHA:
+`4d5848411764fac15c5fe0ad6cb4dff0059cc75c465b43ab4d4107e37e1d883b`.
+Frozen source/protocol и все семь прежних answer-файлов неизменны.
+Val/test ещё не запускались; GPU передан независимому fit-аудитору.
 Из-за интервала проверки пятый fold может успеть начать работу;
 его состояние остаётся в памяти при OS-паузе. VRAM не освобождается.
 
