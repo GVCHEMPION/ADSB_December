@@ -58,7 +58,21 @@ python -m src.core.validate_submission --test test.csv --answer answer.csv
 
 ## Как повторить эксперименты
 
-Данные соревнования, веса и промежуточные расчёты хранятся локально. Для полного ансамбля понадобятся GPU, модели и результаты предыдущих этапов. Локальная LLM работает через llama.cpp в Docker. Зависимости зафиксированы в [pyproject.toml](pyproject.toml) и [uv.lock](uv.lock), исходные версии этапов — в [requirements-encoder.txt](requirements-encoder.txt) и [requirements-boosting.txt](requirements-boosting.txt).
+Сначала главное: **чистый клон не воспроизводит ответ v7**. В Git лежат код, документация и фиксация окружения. Данные, скачанные модели и 65 ГБ промежуточных результатов остаются на машине, где шли эксперименты. Без них пайплайн придётся пересобирать целиком.
+
+| Цель | Что нужно | Сколько это занимает |
+|---|---|---|
+| Базовая модель на своих данных | три CSV, Python 3.11 и PyTorch | минуты на GPU, часы на CPU |
+| Ответ v7 побитово | копия 4,5 ГБ артефактов, модели, GPU | минуты |
+| Полная пересборка v7 | три CSV, ≈5 ГБ моделей, образ llama.cpp, GPU | дни |
+
+Копия для точечного повтора: `artifacts/sixth_fit` (1,7 ГБ), `artifacts/seven_fit` (1,5 ГБ), `artifacts/encoder_sweep/seven` (1,2 ГБ) и JSON этапов отправки. Проверка: `python -m src.stages.seven_risk_candidate` пересчитывает ответ и сверяет хеш.
+
+Данные: `train.csv`, `val.csv`, `test.csv` в корне. Их выдаёт платформа соревнования; локальная копия ссылки лежит в `dataset_2756239_4.txt`, в Git этот файл не входит. Контрольные SHA-256 записаны в [seventh-run.md](docs/guides/seventh-run.md).
+
+Модели скачиваются по закреплённым ревизиям, образ LLM — по digest. Список ревизий и digest есть в [аудите восстановимости](docs/results/reproducibility-audit.md). Там же разобрано, почему 93 из 101 файла артефактов уже не совпадают с текущим кодом.
+
+Локальная LLM работает через llama.cpp в Docker. Зависимости зафиксированы в [pyproject.toml](pyproject.toml) и [uv.lock](uv.lock), исходные версии этапов — в [requirements-encoder.txt](requirements-encoder.txt) и [requirements-boosting.txt](requirements-boosting.txt).
 
 - [Условие задачи](Task.md) и [журнал экспериментов](docs/plans/experiment-plan.md).
 - [Сборка v6](sixth-plan.md) и [сравнение локальных оценок с платформой](docs/results/platform-gap.md).
