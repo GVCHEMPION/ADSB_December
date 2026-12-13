@@ -74,3 +74,20 @@ $env:CUDA_VISIBLE_DEVICES='-1'
 & $py seven_robust.py
 & $py seven_stability.py gray gray_pool robust prior
 ```
+
+Судья на локальной LLM. Контейнер `adsb-llm-pilot` (llama.cpp, Qwen3.5-4B
+Q4_K_M), порт 127.0.0.1:8087, ключ из `artifacts/llm_setup/server_api_key.txt`.
+Ключ передаётся через `ADSB_LLM_API_KEY_FILE`. Модель, схема, seed 731
+и число потоков зафиксированы в `seven_judge.py`.
+
+```powershell
+$env:ADSB_LLM_API_KEY_FILE='C:\Users\GVChempion\Desktop\ADSB\ADSB_December\artifacts\llm_setup\server_api_key.txt'
+& $py seven_judge.py --limit 12 --workers 4
+& $py seven_judge.py --limit 0 --workers 6
+& $py seven_llm.py
+```
+
+Пилот на 12 строках сохраняется как `artifacts/seven_judge/pilot_12.json`,
+полный прогон — `judge_2828.json` на 2828 диалогах Services с кандидатами.
+Повтор требует нового каталога: `seven_llm.py` отказывается работать
+при двух файлах `judge_*.json` и при существующих каталогах результатов.
