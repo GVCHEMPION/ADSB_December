@@ -6,6 +6,7 @@
 Goods 0.924, Realty 0.911, Services 0.776, Transport 0.936.
 Пользователь получил дополнительную попытку. Использованы **шесть из семи**.
 Осталась **одна**, №7, только вручную. База сравнения — `verify_all`.
+[Протокол исследования №7](seventh-plan.md).
 Для №6 использован `artifacts/submission_v6_verify_all/answer.csv`.
 SHA-256 `c8ec65ba0e813d1fa7969aa8ef27ecd5996661daa6be7d7a95139c42b6fb16e8`.
 `verify_all`: CV 0.868615, val 0.871779. Повторный запуск `sixth_candidate.py --audit`
