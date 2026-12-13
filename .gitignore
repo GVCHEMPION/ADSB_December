@@ -5,3 +5,11 @@ __pycache__/
 artifacts/
 .worktrees/
 .venv/
+dataset_*.txt
+.env
+.env.*
+*.gguf
+*.safetensors
+*.pem
+*.key
+server_api_key.txt

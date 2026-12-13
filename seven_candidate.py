@@ -43,8 +43,8 @@ def bounds(rows, before, after):
 def main():
     torch.set_num_threads(4)
     validation()
-    report = read_json(ROOT / "val.json")
-    val = checked(ROOT / "val_predictions.json", report["predictions"])
+    report = read_json(ROOT / "val_gpu.json")
+    val = checked(ROOT / "val_gpu_predictions.json", report["predictions"])
     gold = load_rows("val.csv")
     m = metrics(gold, val["texts"])
     replay(gold, dict(val, metrics=m))

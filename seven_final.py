@@ -57,7 +57,9 @@ def alternative(ev, tags, raw):
     tok, model, _ = old_model("kasya")
     model.to("cpu")
     u, gold, _ = vectors(cal, train_tags, tok, model, left, 1, "cpu")
-    v, _, _ = vectors(ev, tags, tok, model, right, 1, "cpu")
+    model.to("cuda")
+    v, _, delta = vectors(ev, tags, tok, model, right, 1, "cuda")
+    require(delta == 0, "GPU replay differs")
     del model
     require(np.array_equal(gold, labels), "Label mismatch")
     a, b = predict(cal, ev, u, v, labels)
@@ -107,7 +109,11 @@ def main():
     raw = checked(BGE / "val_predictions.json", "916cd2dedb11ef36433819a043894f21aa59eca3daf136636c7d762188b9b0bc")
     prior = read_json(SIX / "val.json")
     result = final(rows, tags, raw, prior)
-    path = ROOT / "val_predictions.json"
+    original = read_json(ROOT / "val.json")
+    frozen = checked(ROOT / "val_predictions.json", original["predictions"])
+    require(original["passed"] and all(result[k] == frozen[k] for k in
+            ("texts", "order", "cuts", "tune_body", "tune_probabilities", "body")), "Validation decisions changed")
+    path = ROOT / "val_gpu_predictions.json"
     if path.exists():
         require(result == read_json(path), "Prediction replay differs")
     else:
@@ -121,7 +127,7 @@ def main():
                   predictions=digest(path), code=digest(__file__), cuts=result["cuts"],
                   changes=sum(x != y for x, y in zip(prior["texts"], result["texts"], strict=True)),
                   interval=paired_interval(grouped, prior["texts"], result["texts"]))
-    dest = ROOT / "val.json"
+    dest = ROOT / "val_gpu.json"
     if dest.exists():
         require(read_json(dest) == report, "Validation replay differs")
     else:

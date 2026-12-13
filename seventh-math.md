@@ -100,12 +100,38 @@ Services 0.738243, 99% [−0.003405; +0.004219]. Отказ.
 & $py seven_sensitivity.py
 & $py seven_stability.py union_both math_four_pool
 & $py seven_fit.py
-& $py seven_final.py
 ```
 
 Для точного повтора решения судьи можно использовать сохранённый
 `artifacts/seven_judge/span.json` и пропустить `seven_span_judge.py`.
-При повторном вызове `seven_final.py` проверяется совпадение всех оценок.
+
+## Финальная проверка
+
+Для первого расчёта val нужен `seven_final.py` из коммита `75397e5`.
+В отдельной копии после `seven_fit.py` выполнить:
+
+```powershell
+git show 75397e5:seven_final.py | Set-Content -Encoding utf8 seven_val_cpu.py
+& $py seven_val_cpu.py
+& $py seven_final.py
+& $py seven_candidate.py
+& $py seven_candidate.py
+```
+
+При первоначальном расчёте test расхождение CPU и GPU для Kasya составило
+0.000230 при допуске 0.000100. Повторный расчёт представлений на GPU
+точно воспроизвёл оценки энкодера. На val сохранились все 3621 решения,
+пороги и оценки кандидатов. Macro-F1 0.872343, Goods 0.915361,
+Realty 0.878505, Services 0.762887, Transport 0.932622. Изменены 17 ответов
+относительно v6. 99% интервал разности [−0.004845; +0.005995].
+
+Два запуска `seven_candidate.py` дали одинаковый результат для 3349 строк.
+Файл `artifacts/submission_v7_union/answer.csv`, SHA-256
+`ede75cb0cd7759f4f1b6cb82bd9152299beced145aa607b39281724af77a313b`.
+Добавлено 11 цен, заменено три. Services полностью совпадает с v6.
+По [восстановленным счётчикам](platform-gap.md) границы macro-F1
+0.880628–0.893468 даже с учётом крайних исходов. Это границы возможных
+значений, не доверительный интервал. Файл на платформу не отправлялся.
 
 ## Короткая серия
 

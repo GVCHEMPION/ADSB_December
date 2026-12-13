@@ -81,8 +81,9 @@ Q4_K_M), порт 127.0.0.1:8087, ключ из `artifacts/llm_setup/server_api_
 и число потоков зафиксированы в `seven_judge.py`.
 
 ```powershell
-$env:ADSB_LLM_API_KEY_FILE='C:\Users\GVChempion\Desktop\ADSB\ADSB_December\artifacts\llm_setup\server_api_key.txt'
+$env:ADSB_LLM_API_KEY_FILE=(Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
 & $py seven_judge.py --limit 12 --workers 4
+Rename-Item artifacts/seven_judge/judge_12.json pilot_12.json
 & $py seven_judge.py --limit 0 --workers 6
 & $py seven_llm.py
 ```
