@@ -53,12 +53,12 @@ uv run --no-sync python -m src.core.baseline --epochs 10 --learning-rate 0.003 -
 Готовый CSV с колонками `chat_id,target_price` можно проверить отдельно:
 
 ```powershell
-python src.core.validate_submission --test test.csv --answer answer.csv
+python -m src.core.validate_submission --test test.csv --answer answer.csv
 ```
 
 ## Как повторить эксперименты
 
-Данные соревнования, веса и промежуточные расчёты хранятся локально. Для полного ансамбля понадобятся GPU, модели и результаты предыдущих этапов. Локальная LLM работает через llama.cpp в Docker. Версии дополнительных пакетов указаны в [requirements-encoder.txt](requirements-encoder.txt) и [requirements-boosting.txt](requirements-boosting.txt).
+Данные соревнования, веса и промежуточные расчёты хранятся локально. Для полного ансамбля понадобятся GPU, модели и результаты предыдущих этапов. Локальная LLM работает через llama.cpp в Docker. Зависимости зафиксированы в [pyproject.toml](pyproject.toml) и [uv.lock](uv.lock), исходные версии этапов — в [requirements-encoder.txt](requirements-encoder.txt) и [requirements-boosting.txt](requirements-boosting.txt).
 
 - [Условие задачи](Task.md) и [журнал экспериментов](docs/plans/experiment-plan.md).
 - [Сборка v6](sixth-plan.md) и [сравнение локальных оценок с платформой](docs/results/platform-gap.md).
@@ -87,8 +87,10 @@ python src.core.validate_submission --test test.csv --answer answer.csv
 │   ├── CODE_MAP.md     состав каждого слоя
 │   └── README.md       указатель по документации
 ├── artifacts/          локальные веса, ответы и отчёты, в Git не входят
+├── pyproject.toml      зависимости и индекс torch
+├── uv.lock             66 пакетов, проверенный набор
 ├── README.md  Task.md  AGENTS.md
-└── requirements-*.txt
+└── requirements-*.txt  версии исходных этапов
 ```
 
 Запуск идёт из корня: `python -m src.<слой>.<модуль>`. Пакет `src` при импорте
