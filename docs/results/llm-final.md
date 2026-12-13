@@ -101,14 +101,14 @@ val-допуска и проверки неизменности моделей.
 
 Файл создаётся отдельно:
 `artifacts/submission_v3_candidate/answer.csv`.
-Проверяется `validate_submission.py` и независимым аудитом.
+Проверяется `src.core.validate_submission` и независимым аудитом.
 Root `answer.csv`, первая и вторая отправки не меняются.
 Только после проверки файла пользователь получает уведомление
 о готовности к третьей попытке. Загрузка остаётся ручным действием.
 
 ## Файлы и проверка
 
-Код: `llm_final_annotations.py`, `llm_final.py`.
+Код: `src.llm.llm_final_annotations`, `src.llm.llm_final`.
 Аннотации: `artifacts/llm_final_annotations/{val,test}/`.
 Модели и отчёты: `artifacts/llm_final/`.
 Проверки и логи: `artifacts/llm_final_setup/`.
@@ -147,7 +147,7 @@ Focused-проверки специалиста: 33 теста, exit 0.
 Это сбой исполнения команд; результат suite неизвестен.
 Не запускать второй экземпляр suite без проверки состояния первого.
 После восстановления инструмента нужны подтверждённые exit status
-полного suite, `check_no_comments.py` и `git diff --check`.
+полного suite, `src.core.check_no_comments` и `git diff --check`.
 После этого можно запускать согласованную генерацию val-аннотаций.
 Val/test-прогнозов и новых загрузок нет.
 
@@ -161,7 +161,7 @@ Val/test-прогнозов и новых загрузок нет.
 Активных процессов этого тестового прогона при проверке не обнаружено.
 
 После восстановления повторно выполнены 33 focused-теста, exit 0,
-`check_no_comments.py`, exit 0, и `git diff --check`, exit 0.
+`src.core.check_no_comments`, exit 0, и `git diff --check`, exit 0.
 Логи: `artifacts/llm_final_setup/focused_after_restart.log`,
 `comment_check.log`.
 Исходники после review и тестов не менялись.
@@ -170,7 +170,7 @@ Val/test-прогнозов и новых загрузок нет.
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-.venv\Scripts\python.exe llm_final_annotations.py --split val --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+.venv\Scripts\python.exe src.llm.llm_final_annotations --split val --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
 ```
 
 Лог: `artifacts/llm_final_setup/val_generation.log`.
@@ -194,7 +194,7 @@ exit 0. Метрика нового кандидата на val ещё не сч
 Команда финального обучения:
 
 ```powershell
-.venv\Scripts\python.exe llm_final.py fit
+.venv\Scripts\python.exe src.llm.llm_final fit
 ```
 
 Лог: `artifacts/llm_final_setup/fit.log`.
@@ -217,7 +217,7 @@ CatBoost обучен на 1490 stack-fit диалогах / 2405 кандида
 Команда единственной val-оценки:
 
 ```powershell
-.venv\Scripts\python.exe llm_final.py val
+.venv\Scripts\python.exe src.llm.llm_final val
 ```
 
 Лог: `artifacts/llm_final_setup/val.log`.
@@ -268,7 +268,7 @@ exit 0.
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-.venv\Scripts\python.exe llm_final_annotations.py --split test --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+.venv\Scripts\python.exe src.llm.llm_final_annotations --split test --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
 ```
 
 Лог: `artifacts/llm_final_setup/test_generation.log`.
@@ -293,7 +293,7 @@ exit 0.
 Команда локальной сборки candidate CSV:
 
 ```powershell
-.venv\Scripts\python.exe llm_final.py submission
+.venv\Scripts\python.exe src.llm.llm_final submission
 ```
 
 Лог: `artifacts/llm_final_setup/submission.log`.

@@ -1,156 +1,154 @@
 # Карта кода
 
-Скрипты лежат в корне: они импортируют друг друга по имени, а прошлые
-артефакты связывают их содержимое хешами. Перенос в подпапки меняет
-эти связи, поэтому группировка держится в этом каталоге, а не на диске.
-
-## Базовая модель
-
-- `baseline.py`
-- `candidates.py`
-- `refusal.py`
-- `round2.py`
-- `validate_submission.py`
-
-## BGE-M3 и энкодеры
-
-- `bge_encoder.py`
-- `bge_final.py`
-- `bge_final_fit.py`
-- `bge_setup.py`
-- `bge_signal_trial.py`
-- `bge_signals.py`
-- `bge_smoke.py`
-- `bge_trial.py`
-- `sweep_encoder.py`
-
-## Boosting и отказ
-
-- `boosting_trial.py`
-- `cb_crossfit.py`
-- `cb_crossfit_trial.py`
-- `chain_crossfit.py`
-- `chain_crossfit_trial.py`
-- `chain_final.py`
-- `cheap_head_trial.py`
-- `cheap_heads.py`
-- `cue_features.py`
-- `cue_trial.py`
-- `decision_trial.py`
-- `fusion.py`
-- `fusion_trial.py`
-- `listwise_encoder.py`
-- `listwise_trial.py`
-- `reserve_common.py`
-- `semantic_features.py`
-- `semantic_head.py`
-- `semantic_head_trial.py`
-
-## Мультиэнкодерный ансамбль
-
-- `encoder.py`
-- `encoder_trial.py`
-- `extra_models.py`
-- `frida_adapter.py`
-- `multi_encoder.py`
-- `sweep_audit.py`
-- `sweep_body.py`
-- `sweep_models.py`
-- `sweep_trial.py`
-
-## LLM-ветки
-
-- `fewshot.py`
-- `llm_ablation.py`
-- `llm_extraction.py`
-- `llm_final.py`
-- `llm_final_annotations.py`
-- `llm_pilot.py`
-- `llm_rewriting.py`
-- `llm_rewriting_trial.py`
-- `llm_stack.py`
-- `llm_stack_trial.py`
-
-## v5 и v6
-
-- `price_pair.py`
-- `service_augment.py`
-- `service_intent.py`
-- `service_pairs.py`
-- `service_roles.py`
-- `service_verify.py`
-- `sixth_candidate.py`
-- `sixth_check.py`
-- `sixth_fit.py`
-- `sixth_val_recovery.py`
-- `v5_final.py`
-- `v5_odds.py`
-- `v5_odds_release.py`
-- `v5_pool.py`
-- `v5_screen.py`
-- `v5_stability.py`
-- `vertical_experts.py`
-- `vertical_stack.py`
-
-## Седьмая попытка
-
-- `seven_bargain.py`
-- `seven_blend.py`
-- `seven_candidate.py`
-- `seven_counteroffer.py`
-- `seven_eval.py`
-- `seven_final.py`
-- `seven_fit.py`
-- `seven_gpu.py`
-- `seven_gray.py`
-- `seven_head.py`
-- `seven_intent.py`
-- `seven_joint.py`
-- `seven_judge.py`
-- `seven_llm.py`
-- `seven_math.py`
-- `seven_overlay.py`
-- `seven_raise.py`
-- `seven_raise_candidate.py`
-- `seven_risk.py`
-- `seven_risk_candidate.py`
-- `seven_robust.py`
-- `seven_roles.py`
-- `seven_sensitivity.py`
-- `seven_short.py`
-- `seven_span_judge.py`
-- `seven_stability.py`
-- `seven_stack.py`
-- `seven_support.py`
-- `seven_union.py`
-
-## Утилиты
-
-- `check_no_comments.py`
-- `pause_control.py`
-- `platform_gap.py`
-- `timeline.py`
-- `timeline_trial.py`
-
-## Прочее
-
-- `expected_f1.py`
-- `nested_base.py`
-- `nested_trial.py`
-- `rewriting.py`
-- `rewriting_trial.py`
-- `robust_threshold_trial.py`
-- `structural_features.py`
-- `sweep_gpu.py`
-- `sweep_rewrite.py`
-- `template_neighbors.py`
-- `verify_all.py`
-- `weighting_trial.py`
-
-## Тесты
-
-73 файлов `test_*.py`. Запуск:
+Скрипты сгруппированы по слоям в `src/`. Каждый слой лежит в `sys.path`,
+поэтому модули импортируют друг друга по короткому имени. Запуск из корня
+:
 
 ```powershell
-python -m unittest discover -q
+python -m src.<слой>.<модуль>
 ```
+
+Тесты: `python -m unittest discover -s tests -t . -q`.
+
+## src/__pycache__
+
+
+## src/core
+
+- `baseline`
+- `candidates`
+- `check_no_comments`
+- `refusal`
+- `round2`
+- `validate_submission`
+
+## src/encoders
+
+- `bge_encoder`
+- `bge_final`
+- `bge_final_fit`
+- `bge_setup`
+- `bge_signal_trial`
+- `bge_smoke`
+- `bge_trial`
+- `encoder`
+- `encoder_trial`
+- `extra_models`
+- `frida_adapter`
+- `multi_encoder`
+- `sweep_encoder`
+- `sweep_models`
+
+## src/features
+
+- `bge_signals`
+- `cue_features`
+- `reserve_common`
+- `semantic_features`
+- `structural_features`
+
+## src/llm
+
+- `fewshot`
+- `llm_ablation`
+- `llm_extraction`
+- `llm_final`
+- `llm_final_annotations`
+- `llm_pilot`
+- `llm_rewriting`
+- `llm_rewriting_trial`
+- `llm_stack`
+- `llm_stack_trial`
+- `rewriting`
+- `rewriting_trial`
+
+## src/models
+
+- `boosting_trial`
+- `cb_crossfit`
+- `cb_crossfit_trial`
+- `chain_crossfit`
+- `chain_crossfit_trial`
+- `chain_final`
+- `cheap_head_trial`
+- `cheap_heads`
+- `cue_trial`
+- `decision_trial`
+- `expected_f1`
+- `fusion`
+- `fusion_trial`
+- `listwise_encoder`
+- `listwise_trial`
+- `nested_base`
+- `nested_trial`
+- `robust_threshold_trial`
+- `semantic_head`
+- `semantic_head_trial`
+- `template_neighbors`
+- `verify_all`
+- `weighting_trial`
+
+## src/pipeline
+
+- `price_pair`
+- `service_augment`
+- `service_intent`
+- `service_pairs`
+- `service_roles`
+- `service_verify`
+- `sweep_audit`
+- `sweep_body`
+- `sweep_gpu`
+- `sweep_rewrite`
+- `sweep_trial`
+- `vertical_experts`
+- `vertical_stack`
+
+## src/stages
+
+- `seven_bargain`
+- `seven_blend`
+- `seven_candidate`
+- `seven_counteroffer`
+- `seven_eval`
+- `seven_final`
+- `seven_fit`
+- `seven_gpu`
+- `seven_gray`
+- `seven_head`
+- `seven_intent`
+- `seven_joint`
+- `seven_judge`
+- `seven_llm`
+- `seven_math`
+- `seven_overlay`
+- `seven_raise`
+- `seven_raise_candidate`
+- `seven_risk`
+- `seven_risk_candidate`
+- `seven_robust`
+- `seven_roles`
+- `seven_sensitivity`
+- `seven_short`
+- `seven_span_judge`
+- `seven_stability`
+- `seven_stack`
+- `seven_support`
+- `seven_union`
+- `sixth_candidate`
+- `sixth_check`
+- `sixth_fit`
+- `sixth_val_recovery`
+- `v5_final`
+- `v5_odds`
+- `v5_odds_release`
+- `v5_pool`
+- `v5_screen`
+- `v5_stability`
+
+## src/tools
+
+- `pause_control`
+- `platform_gap`
+- `timeline`
+- `timeline_trial`

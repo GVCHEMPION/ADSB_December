@@ -35,7 +35,7 @@ v6, в Services изменений нет. Расчётный потолок 0.8
 [Намерения и контрастные пары](../results/seven-intent.md) не улучшили v6.
 Для №6 использован `artifacts/submission_v6_verify_all/answer.csv`.
 SHA-256 `c8ec65ba0e813d1fa7969aa8ef27ecd5996661daa6be7d7a95139c42b6fb16e8`.
-`verify_all`: CV 0.868615, val 0.871779. Повторный запуск `sixth_candidate.py --audit`
+`verify_all`: CV 0.868615, val 0.871779. Повторный запуск `src.stages.sixth_candidate --audit`
 воспроизвёл 5118 оценок и 3349 ответов. Заголовок, порядок ID и исходные
 реплики покупателей проверены. Относительно v5 изменены 109 строк:
 54 добавления цены, 41 отказ, 14 замен текста. В Services 64 цены
@@ -75,7 +75,7 @@ Services на неизменном наборе и округляет F1 до т
 | seven_head_catboost | 0.866648 | 0.923037 | 0.891902 | 0.730025 | 0.921629 | 2 | [−0.006772; +0.002766] |
 | seven_head_lightgbm | 0.858637 | 0.919182 | 0.878917 | 0.713166 | 0.923284 | 0 | [−0.016704; −0.003134] |
 
-Диагностика `seven_stability.py` на train: при доле положительных 8%,
+Диагностика `src.stages.seven_stability` на train: при доле положительных 8%,
 10%, 13% Services F1 для v6 равен 0.6880 / 0.7129 / 0.7374, для
 `seven_geo` 0.6846 / 0.7120 / 0.7393. При ≥4 кандидатах 67 ложных цен
 у v6 и 79 у `seven_geo`. Переносимость преимущества сомнительна.
@@ -200,7 +200,7 @@ outer fit. Локальный текст вокруг кандидата, пре
 и взвешенную долю правильных как дополнительные признаки к origin_body.
 Сравнить с исходным origin_body и v5 odds на полных пяти фолдах.
 
-Итог `multi_encoder.py 4`, 19859 строк, решения воспроизведены `sweep_audit.py`:
+Итог `src.encoders.multi_encoder 4`, 19859 строк, решения воспроизведены `src.pipeline.sweep_audit`:
 
 | Метод | Macro | Goods | Realty | Services | Transport | Лучше odds |
 |---|---:|---:|---:|---:|---:|---:|
@@ -279,10 +279,10 @@ train [+0.006705; +0.025650]. Все GPU-оценки воспроизведен
 Финализация: [критерии для попытки №6](../../sixth-plan.md).
 
 Для `verify_all` три энкодера прошли точный replay 4814 оценок tune,
-затем повторный fit совпал с аудитом. Первый вызов `sixth_check.py val`
+затем повторный fit совпал с аудитом. Первый вызов `src.stages.sixth_check val`
 прерван до подсчёта метрик на `KeyError: 'target'`: внешние строки
 очищены от эталонов. Прогнозы оставались в памяти процесса. Восстановление
-через `sixth_val_recovery.py` с исходным `val_started.json` и неизменным
+через `src.stages.sixth_val_recovery` с исходным `val_started.json` и неизменным
 кодом обучения: воспроизвести fit, записать ответы до присоединения меток,
 сверить порядок, категорию и содержимое через `llm_final.check_join`,
 пересчитать решения и F1 через `sweep_audit.replay`. Критерии прежние.
@@ -449,7 +449,7 @@ Transport 0.925398. Services T/P/C 559/621/424. Интервал к `vertical_fo
 
 ### После отсрочки v5: пять проверок на BGE
 
-`sweep_trial.py` и `sweep_audit.py` завершились с exit 0. Для каждого
+`src.pipeline.sweep_trial` и `src.pipeline.sweep_audit` завершились с exit 0. Для каждого
 варианта восстановлены 19859 решений из исходных кандидатов, метрики,
 пять фолдов и парный групповой интервал относительно v5 odds.
 Артефакты: `artifacts/encoder_sweep/<вариант>/decision_audit.json`.
@@ -490,8 +490,8 @@ Transport 0.925398. Services T/P/C 559/621/424. Интервал к `vertical_fo
 ### Замена энкодера: шесть русских моделей
 
 Протокол в [sweep-plan.md](../../sweep-plan.md). Загрузка пинуется
-`sweep_models.py` и `sources.json`, адаптер — `sweep_encoder.py`,
-прогон — `sweep_gpu.py`, проверка решений — `sweep_audit.py`.
+`src.encoders.sweep_models` и `sources.json`, адаптер — `src.encoders.sweep_encoder`,
+прогон — `src.pipeline.sweep_gpu`, проверка решений — `src.pipeline.sweep_audit`.
 Один фолд служит экраном, остальные четыре запускаются только после
 его прохождения. Контроль — v5 odds на том же фолде (0.8620605104255494).
 
@@ -513,7 +513,7 @@ RuModernBert Base: Δ −0.000944 к v5, 99% [−0.010419; +0.008268],
 
 MTSAIR RuModernBert экспортирован из transformers 5.24.1: токенизатор
 объявлен классом `TokenizersBackend`, конфиг несёт `rope_parameters`
-и `layer_types`. `sweep_encoder.py` читает `tokenizer.json` напрямую
+и `layer_types`. `src.encoders.sweep_encoder` читает `tokenizer.json` напрямую
 и переносит rope-параметры до создания модели, при несовпадении
 раскладки слоёв падает. Зависимости не менялись, проверено на реальных
 весах `ru_small` на CPU.
@@ -693,7 +693,7 @@ GPU свободен для следующего этапа.
 Пользователь разрешил строгий CPU weights_only-load с последующей
 локальной конвертацией в safetensors. Небезопасный fallback запрещён.
 Pinned загрузка и строгая CPU-конвертация завершены, exit 0.
-Повторная `bge_setup.py --verify-only` прошла с exit 0.
+Повторная `src.encoders.bge_setup --verify-only` прошла с exit 0.
 SHA манифеста: `a8766ea8caf27938dbbe42e67a6275818a270644edee2067506b13a15345b226`.
 Проверка VRAM/совместимости остаётся следующим техническим этапом.
 Первый GPU-smoke завершён с exit 1 по лимиту reserved VRAM.
@@ -713,7 +713,7 @@ BGE-M3 заменяет только LLM-tag encoder slot исходной це�
 исходные пять outer folds и frozen v4 control.
 До обучения F1 не наблюдался; реализации готовятся в новых модулях.
 Реализации и исправления сведены. Общий settled-прогон:
-`python -m unittest discover -q`, 721 тест OK, exit 0.
+`python -m unittest discover -s tests -t . -q`, 721 тест OK, exit 0.
 Comment-check, diff-check и повторный реальный preflight прошли.
 Логи: `artifacts/stronger_encoder_setup/full_tests.log`,
 `cv_preflight_settled.log`.
@@ -841,7 +841,7 @@ tune 2979 строк / 4814 кандидатов, группы изолиров�
 все прежние ответы неизменны, val не запускалась.
 Логи: `artifacts/bge_final_setup/full_tests.log`,
 `preflight_settled.log`.
-Запущен единственный `bge_final.py fit` на GPU,
+Запущен единственный `src.encoders.bge_final fit` на GPU,
 лог `artifacts/bge_final_setup/fit.log`.
 Исходники четырёх final-модулей и `bge-final-plan.md` заморожены.
 Следующий этап после fit — независимый fit-аудит до val_started marker.
@@ -858,7 +858,7 @@ Fit audit SHA:
 `8dbd050ac2fe96ee4f96dcfa9e2b7f7e16dd8bd16b871db787b3babadd7e5b01`.
 Лог: `artifacts/bge_final_setup/fit_independent_audit.log`.
 После подтверждения audit hash запущена единственная команда
-`bge_final.py val`, лог `artifacts/bge_final_setup/val.log`.
+`src.encoders.bge_final val`, лог `artifacts/bge_final_setup/val.log`.
 Новых val-результатов пока нет; повторный запуск запрещён.
 Единственная val-команда завершилась с exit 0 и научным отказом:
 
@@ -925,7 +925,7 @@ forward 489 / 482 мс, backward 1587 / 1587 мс. Пик reserved 11.41 GiB.
 NaN обнаружен обоими вариантами, после одного одинакового шага отклонение
 393 тензоров 0.0. Данных об ускорении полной эпохи нет. Тренер сохранён.
 
-`bge_signal_trial.py` использует только train.csv и train CV.
+`src.encoders.bge_signal_trial` использует только train.csv и train CV.
 `folds.json`, `report.json`: 19859 строк, 19857 групп.
 
 | Train CV | Macro-F1 | Goods | Realty | Services | Transport | Δ 99% | Фолды лучше |
@@ -1130,7 +1130,7 @@ Fallback маркеров: 0. Исходные строки не изменил�
 Команда CV:
 
 ```powershell
-.venv\Scripts\python.exe timeline_trial.py cv
+.venv\Scripts\python.exe src.tools.timeline_trial cv
 ```
 
 Артефакты: `artifacts/timeline/`.
@@ -1138,7 +1138,7 @@ Fallback маркеров: 0. Исходные строки не изменил�
 Развёртывание выполняется отдельно, только после проверки CV-результата:
 
 ```powershell
-.venv\Scripts\python.exe timeline_trial.py deploy
+.venv\Scripts\python.exe src.tools.timeline_trial deploy
 ```
 
 ### Результат CV

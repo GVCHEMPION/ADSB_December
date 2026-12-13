@@ -108,9 +108,9 @@ AdamW lr 0.03, weight decay 0.1, 200 steps, seed 731.
 
 ## Код и доказательства
 
-Новые файлы: `cheap_heads.py`, `cheap_head_trial.py` и тесты.
+Новые файлы: `src.models.cheap_heads`, `src.models.cheap_head_trial` и тесты.
 Runner повторно использует validation/replay/save helpers
-из `semantic_head_trial.py`, без monkeypatch globals.
+из `src.models.semantic_head_trial`, без monkeypatch globals.
 Тип модели, ширина входа, архитектура и loss записываются
 в собственные plan/report; metadata старых helpers не объявляет
 новые модели исходным linear semantic head.
@@ -242,7 +242,7 @@ Evaluation и val не входят в bootstrap или выбор порога.
 их воспроизводят по фиксированному seed и порядку групп.
 No-candidate строки сохраняются в frame с фиксированным NONE.
 
-Код: `robust_threshold_trial.py`, `test_robust_threshold_trial.py`.
+Код: `src.models.robust_threshold_trial`, `test_robust_threshold_trial.py`.
 Папка: `artifacts/robust_thresholds/cv/`.
 Новый план фиксируется до threshold bootstrap.
 Все источники и реально использованные артефакты привязаны к текущим SHA.

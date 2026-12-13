@@ -1,6 +1,6 @@
 # Почему локальные оценки отличаются от платформы
 
-Воспроизведение: `.venv\Scripts\python.exe platform_gap.py` из корня проекта.
+Воспроизведение: `.venv\Scripts\python.exe src.tools.platform_gap` из корня проекта.
 Только агрегаты шести уже отправленных файлов. Скрипт не обучает модели.
 Источники баллов: `FUSION.md`, `experiment-plan.md`, сохранённые CSV
 и `val_predictions` соответствующих версий.

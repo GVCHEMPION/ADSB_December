@@ -32,7 +32,7 @@ ID и координаты проверяются по исходному рее
 семантическую правильность тега они не доказывают.
 
 Проверенные теги переводятся в те же короткие русские подписи,
-что в `rewriting.py`, и добавляются к query существующего энкодера.
+что в `src.llm.rewriting`, и добавляются к query существующего энкодера.
 Порядок подписей, бюджет суффикса 48 токенов и общий бюджет
 256 токенов сохраняются. Результат возвращается только как исходный
 фрагмент сообщения покупателя. Новые суммы не вычисляются.
@@ -111,7 +111,7 @@ Val/test, новый answer.csv и загрузки исключены.
 Существующий runtime прошёл health и авторизованную проверку alias:
 `artifacts/llm_rewrite_setup/runtime_preflight.json`.
 
-Код: `llm_rewriting.py`, `llm_rewriting_trial.py`.
+Код: `src.llm.llm_rewriting`, `src.llm.llm_rewriting_trial`.
 Генерация: `artifacts/llm_rewriting/`.
 Train CV: `artifacts/llm_rewriting_cv/`.
 Проверки и логи: `artifacts/llm_rewrite_setup/`.
@@ -130,7 +130,7 @@ Grammar не обеспечивает `uniqueItems`; уникальность ID
 
 ### Проверки перед генерацией
 
-После сведения реализации прошли 325 тестов, `check_no_comments.py`
+После сведения реализации прошли 325 тестов, `src.core.check_no_comments`
 и `git diff --check`, exit 0.
 Лог: `artifacts/llm_rewrite_setup/tests.log`.
 
@@ -155,7 +155,7 @@ exit 0.
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-.venv\Scripts\python.exe llm_rewriting.py --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+.venv\Scripts\python.exe src.llm.llm_rewriting --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
 ```
 
 Лог: `artifacts/llm_rewrite_setup/generation.log`.
@@ -188,7 +188,7 @@ source-привязки, metadata, теги и маркеры корректны
 Команда train CV:
 
 ```powershell
-.venv\Scripts\python.exe llm_rewriting_trial.py
+.venv\Scripts\python.exe src.llm.llm_rewriting_trial
 ```
 
 Лог: `artifacts/llm_rewrite_setup/cv_run.log`.

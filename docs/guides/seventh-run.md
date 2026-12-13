@@ -35,9 +35,9 @@ $py='.venv\Scripts\python.exe'
 
 ```powershell
 Remove-Item Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
-& $py -u seven_gpu.py hard plain
-& $py -u seven_stack.py ros
-& $py -u seven_gpu.py seed
+& $py -u src.stages.seven_gpu hard plain
+& $py -u src.stages.seven_stack ros
+& $py -u src.stages.seven_gpu seed
 ```
 
 CPU-задачи. `cpu` не зависит от GPU. `hard` требует оба варианта
@@ -45,11 +45,11 @@ CPU-задачи. `cpu` не зависит от GPU. `hard` требует об
 
 ```powershell
 $env:CUDA_VISIBLE_DEVICES='-1'
-& $py -m unittest test_seven -q
-& $py -u seven_eval.py cpu
-& $py -u seven_eval.py hard
-& $py -u seven_eval.py seed
-& $py -u seven_stack.py seed_stack
+& $py -m unittest discover -s tests -t . -q
+& $py -u src.stages.seven_eval cpu
+& $py -u src.stages.seven_eval hard
+& $py -u src.stages.seven_eval seed
+& $py -u src.stages.seven_stack seed_stack
 ```
 
 При ненулевом коде выхода остановить зависимые этапы. Для каждой
@@ -60,7 +60,7 @@ $env:CUDA_VISIBLE_DEVICES='-1'
 счётчикам T/P/C и порогам. История обучения содержит расход памяти,
 поэтому хеш всего GPU-кэша может отличаться при совпадении оценок.
 
-Дополнительная диагностика `& $py seven_stability.py context context_all agree geo`.
+Дополнительная диагностика `& $py src.stages.seven_stability context context_all agree geo`.
 Имена завершённых вариантов передаются без `seven_`. Только train OOF.
 Сценарии доли эталонных цен Services 8%, 10%, 13% сохраняют условные
 частоты исходов при наличии/отсутствии цены. Число кандидатов учитывает
@@ -70,25 +70,25 @@ $env:CUDA_VISIBLE_DEVICES='-1'
 Дополнительные CPU-проверки по `experiment-plan.md`:
 
 ```powershell
-& $py seven_gray.py
-& $py seven_robust.py
-& $py seven_stability.py gray gray_pool robust prior
+& $py src.stages.seven_gray
+& $py src.stages.seven_robust
+& $py src.stages.seven_stability gray gray_pool robust prior
 ```
 
 Судья на локальной LLM. Контейнер `adsb-llm-pilot` (llama.cpp, Qwen3.5-4B
 Q4_K_M), порт 127.0.0.1:8087, ключ из `artifacts/llm_setup/server_api_key.txt`.
 Ключ передаётся через `ADSB_LLM_API_KEY_FILE`. Модель, схема, seed 731
-и число потоков зафиксированы в `seven_judge.py`.
+и число потоков зафиксированы в `src.stages.seven_judge`.
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE=(Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-& $py seven_judge.py --limit 12 --workers 4
+& $py src.stages.seven_judge --limit 12 --workers 4
 Rename-Item artifacts/seven_judge/judge_12.json pilot_12.json
-& $py seven_judge.py --limit 0 --workers 6
-& $py seven_llm.py
+& $py src.stages.seven_judge --limit 0 --workers 6
+& $py src.stages.seven_llm
 ```
 
 Пилот на 12 строках сохраняется как `artifacts/seven_judge/pilot_12.json`,
 полный прогон — `judge_2828.json` на 2828 диалогах Services с кандидатами.
-Повтор требует нового каталога: `seven_llm.py` отказывается работать
+Повтор требует нового каталога: `src.stages.seven_llm` отказывается работать
 при двух файлах `judge_*.json` и при существующих каталогах результатов.

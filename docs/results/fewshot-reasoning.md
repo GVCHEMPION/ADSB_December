@@ -159,7 +159,7 @@ group-fit принадлежность всех примеров, отсутст
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-.venv\Scripts\python.exe llm_ablation.py --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
+.venv\Scripts\python.exe src.llm.llm_ablation --runtime-manifest artifacts/llm_setup/runtime_manifest_ablation.json
 ```
 
 Артефакты: `artifacts/llm_ablation/`.

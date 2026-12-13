@@ -226,7 +226,7 @@ macro-F1 строго выше **0.8408875805844838** и ни одна кате�
 
 План сохранён до новых обучений.
 Активен этап A; код реализуется в отдельной `dev_*` worktree.
-Рабочие файлы: `cb_crossfit.py`, `cb_crossfit_trial.py` и тесты.
+Рабочие файлы: `src.models.cb_crossfit`, `src.models.cb_crossfit_trial` и тесты.
 Артефакты: `artifacts/cb_crossfit/`.
 Проверки и логи: `artifacts/cb_crossfit_setup/`.
 Финальные адаптеры создаются только после успешного CV,
@@ -238,7 +238,7 @@ Preflight этапа A воспроизвёл v3 CV, проверил текущ
 exit 0. Новых моделей при preflight не обучалось.
 
 После сведения реализации A прошли 416 тестов,
-`check_no_comments.py` и `git diff --check`, exit 0.
+`src.core.check_no_comments` и `git diff --check`, exit 0.
 Лог: `artifacts/cb_crossfit_setup/tests.log`.
 На реальных calibration всех пяти folds проверены три внутренних
 split: каждая строка и кандидат ровно один раз в holdout,
@@ -249,7 +249,7 @@ exit 0.
 Команда A:
 
 ```powershell
-.venv\Scripts\python.exe cb_crossfit_trial.py
+.venv\Scripts\python.exe src.models.cb_crossfit_trial
 ```
 
 Артефакты CV: `artifacts/cb_crossfit/cv/`.
@@ -288,7 +288,7 @@ Val/test и платформенные попытки не затрагивал�
 Добавлены два регрессионных теста.
 
 После узкого исправления прошли все 43 focused-теста B, exit 0,
-`check_no_comments.py` и `git diff --check`, exit 0.
+`src.core.check_no_comments` и `git diff --check`, exit 0.
 Не затронутая часть полного suite повторно не запускалась.
 Проверены реальные входы всех folds: 9858 head-training строк,
 5835 с кандидатами, 3138 положительных и 2697 отрицательных меток.
@@ -303,7 +303,7 @@ Val/test и платформенные попытки не затрагивал�
 Команда B:
 
 ```powershell
-.venv\Scripts\python.exe decision_trial.py
+.venv\Scripts\python.exe src.models.decision_trial
 ```
 
 Артефакты: `artifacts/decision_head/cv/`.

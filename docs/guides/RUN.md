@@ -11,17 +11,17 @@ Baseline выбирает исходный фрагмент из сообщен�
 
 ## Файлы
 
-- `candidates.py` — генерация кандидатов с исходными границами.
-- `baseline.py` — признаки, обучение, калибровка порогов, оценка и запись CSV.
+- `src.core.candidates` — генерация кандидатов с исходными границами.
+- `src.core.baseline` — признаки, обучение, калибровка порогов, оценка и запись CSV.
 - `test_candidates.py`, `test_baseline.py` — проверки кандидатов, метрики, разбиения и формата.
-- `check_no_comments.py` — проверка отсутствия комментариев в Python-файлах текущей папки.
-- `validate_submission.py` — независимая проверка ответа относительно test.
+- `src.core.check_no_comments` — проверка отсутствия комментариев в Python-файлах текущей папки.
+- `src.core.validate_submission` — независимая проверка ответа относительно test.
 - `artifacts/` — локальные веса, отчёты, предсказания и ошибки; каталог исключён из Git.
 
 ## Обучение и оценка
 
 ```powershell
-python baseline.py --epochs 10 --learning-rate 0.003 --output artifacts/internal_v2
+python src.core.baseline --epochs 10 --learning-rate 0.003 --output artifacts/internal_v2
 ```
 
 Совпадающие идентификаторы и нормализованные диалоги объединяются в группы.
@@ -45,7 +45,7 @@ python baseline.py --epochs 10 --learning-rate 0.003 --output artifacts/internal
 После фиксации параметров:
 
 ```powershell
-python baseline.py --final --epochs 10 --learning-rate 0.003 --output artifacts/final_v1
+python src.core.baseline --final --epochs 10 --learning-rate 0.003 --output artifacts/final_v1
 ```
 
 Обучение использует обучающую и контрольную части train; калибровочная часть остаётся отдельной.
@@ -58,8 +58,8 @@ python baseline.py --final --epochs 10 --learning-rate 0.003 --output artifacts/
 
 ```powershell
 .venv\Scripts\python.exe -m unittest -q
-python check_no_comments.py
-python validate_submission.py --answer artifacts/final_v1/answer.csv
+python src.core.check_no_comments
+python src.core.validate_submission --answer artifacts/final_v1/answer.csv
 ```
 
 CSV записывается стандартным модулем `csv` в UTF-8. После записи выполняется обратное чтение:
@@ -133,8 +133,8 @@ Transport 0.885. Первая отправка сохранена в `artifacts/
 Протокол второй серии зафиксирован в [ROUND2.md](../results/ROUND2.md).
 
 ```powershell
-python round2.py screen
-python round2.py final
+python src.core.round2 screen
+python src.core.round2 final
 ```
 
 Первая команда выполняет закрытое сравнение вариантов на пяти разбиениях train.
@@ -155,7 +155,7 @@ python round2.py final
 
 ```powershell
 .venv\Scripts\python.exe -m unittest -q
-.venv\Scripts\python.exe encoder_trial.py
+.venv\Scripts\python.exe src.encoders.encoder_trial
 ```
 
 Эксперимент сравнивает самостоятельный энкодер и его применение только
@@ -167,7 +167,7 @@ python round2.py final
 [FUSION.md](../results/FUSION.md):
 
 ```powershell
-.venv\Scripts\python.exe fusion_trial.py
+.venv\Scripts\python.exe src.models.fusion_trial
 ```
 
 Для неё новый файл при прохождении допусков создаётся в
