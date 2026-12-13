@@ -87,35 +87,35 @@ Services 0.738243, 99% [−0.003405; +0.004219]. Отказ.
 ## Повторение
 
 Среда из `seventh-run.md`. Нужны исходные артефакты v6, `vertical_four`,
-`artifacts/seven_judge/judge_2828.json` и модель RoSBERTa из `extra_models.py`.
+`artifacts/seven_judge/judge_2828.json` и модель RoSBERTa из `src.encoders.extra_models`.
 Для нового судьи запустить тот же локальный контейнер llama.cpp с Qwen
 и задать `ADSB_LLM_API_KEY_FILE`. Вызовы с чистыми выходными каталогами:
 
 ```powershell
-& $py seven_math.py math
-& $py seven_span_judge.py
-& $py seven_math.py span
-& $py seven_joint.py
-& $py seven_union.py
-& $py seven_sensitivity.py
-& $py seven_stability.py union_both math_four_pool
-& $py seven_fit.py
+& $py src.stages.seven_math math
+& $py src.stages.seven_span_judge
+& $py src.stages.seven_math span
+& $py src.stages.seven_joint
+& $py src.stages.seven_union
+& $py src.stages.seven_sensitivity
+& $py src.stages.seven_stability union_both math_four_pool
+& $py src.stages.seven_fit
 ```
 
 Для точного повтора решения судьи можно использовать сохранённый
-`artifacts/seven_judge/span.json` и пропустить `seven_span_judge.py`.
+`artifacts/seven_judge/span.json` и пропустить `src.stages.seven_span_judge`.
 
 ## Финальная проверка
 
-Для первого расчёта val нужен `seven_final.py` из коммита `75397e5`.
-В отдельной копии после `seven_fit.py` выполнить:
+Для первого расчёта val нужен `src.stages.seven_final` из коммита `75397e5`.
+В отдельной копии после `src.stages.seven_fit` выполнить:
 
 ```powershell
-git show 75397e5:seven_final.py | Set-Content -Encoding utf8 seven_val_cpu.py
+git show 75397e5:src.stages.seven_final | Set-Content -Encoding utf8 seven_val_cpu.py
 & $py seven_val_cpu.py
-& $py seven_final.py
-& $py seven_candidate.py
-& $py seven_candidate.py
+& $py src.stages.seven_final
+& $py src.stages.seven_candidate
+& $py src.stages.seven_candidate
 ```
 
 При первоначальном расчёте test расхождение CPU и GPU для Kasya составило
@@ -125,7 +125,7 @@ git show 75397e5:seven_final.py | Set-Content -Encoding utf8 seven_val_cpu.py
 Realty 0.878505, Services 0.762887, Transport 0.932622. Изменены 17 ответов
 относительно v6. 99% интервал разности [−0.004845; +0.005995].
 
-Два запуска `seven_candidate.py` дали одинаковый результат для 3349 строк.
+Два запуска `src.stages.seven_candidate` дали одинаковый результат для 3349 строк.
 Файл `artifacts/submission_v7_union/answer.csv`, SHA-256
 `ede75cb0cd7759f4f1b6cb82bd9152299beced145aa607b39281724af77a313b`.
 Добавлено 11 цен, заменено три. Services полностью совпадает с v6.
@@ -135,7 +135,7 @@ Realty 0.878505, Services 0.762887, Transport 0.932622. Изменены 17 от
 
 ## Короткая серия
 
-`& $py seven_short.py` меняет второй путь `union_both`, сохраняя правило
+`& $py src.stages.seven_short` меняет второй путь `union_both`, сохраняя правило
 объединения. Каждый вариант выиграл у v6 на пяти фолдах. Ни один не
 превзошёл `union_both` по общей оценке. Артефакт:
 `artifacts/encoder_sweep/seven_short.json`.

@@ -88,13 +88,13 @@ fallback и неизменности исходных строк.
 
 ## Файлы и запуск
 
-Реализация: `rewriting.py`, `rewriting_trial.py`.
+Реализация: `src.llm.rewriting`, `src.llm.rewriting_trial`.
 Тесты: `test_rewriting.py`, `test_rewriting_trial.py`.
 Артефакты: `artifacts/rewriting/`.
 Проверки и логи: `artifacts/rewriting_setup/`.
 
 ```powershell
-.venv\Scripts\python.exe rewriting_trial.py
+.venv\Scripts\python.exe src.llm.rewriting_trial
 ```
 
 ## Проверки до обучения
@@ -107,7 +107,7 @@ SHA-256 обеих прежних отправок сохранены.
 
 Доказательства: `artifacts/rewriting_setup/control_preflight.{json,log}`.
 
-После сведения реализации прошли 287 тестов, `check_no_comments.py`
+После сведения реализации прошли 287 тестов, `src.core.check_no_comments`
 и `git diff --check`, exit 0.
 Лог: `artifacts/rewriting_setup/tests.log`.
 

@@ -155,7 +155,7 @@ Python-комментарии не добавляются. Полный suite з
 
 Первые две отправки сохраняются.
 
-До реального пилота прошли 231 тест, `check_no_comments.py` и
+До реального пилота прошли 231 тест, `src.core.check_no_comments` и
 `git diff --check`. Лог: `artifacts/llm_setup/tests.log`, exit 0.
 Проверены pairing всех 19 859 OOF-строк и target-независимость prompt
 для выбранных 512 диалогов; 201 диалог не содержит кандидатов,
@@ -177,7 +177,7 @@ Prompt после smoke не менялся.
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-.venv\Scripts\python.exe llm_pilot.py --runtime-manifest artifacts/llm_setup/runtime_manifest.json
+.venv\Scripts\python.exe src.llm.llm_pilot --runtime-manifest artifacts/llm_setup/runtime_manifest.json
 ```
 
 ## Результат Gemma на 512 диалогах
@@ -262,7 +262,7 @@ Alias проверен; отсутствие ключа по-прежнему д
 
 ```powershell
 $env:ADSB_LLM_API_KEY_FILE = (Resolve-Path 'artifacts/llm_setup/server_api_key.txt').Path
-.venv\Scripts\python.exe llm_pilot.py --model qwen --output artifacts/llm_pilot_qwen --runtime-manifest artifacts/llm_setup/runtime_manifest_qwen.json
+.venv\Scripts\python.exe src.llm.llm_pilot --model qwen --output artifacts/llm_pilot_qwen --runtime-manifest artifacts/llm_setup/runtime_manifest_qwen.json
 ```
 
 ## Результат Qwen и сравнение моделей

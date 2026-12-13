@@ -14,7 +14,7 @@
 - Подпись Microsoft Corporation: Valid; версия 1.09.
 - Новых Python-зависимостей и установочных скриптов нет.
 
-Контроллер `pause_control.py` имеет команды prepare/status/pause/resume.
+Контроллер `src.tools.pause_control` имеет команды prepare/status/pause/resume.
 Prepare записал `artifacts/pause_control/target.json`:
 native worker PID 26492, launcher PID 30976.
 PID действителен только вместе с сохранёнными CreationDate,
@@ -27,14 +27,14 @@ ExecutablePath и CommandLine. Перед действием они сверяю
 Сначала проверить identity:
 
 ```powershell
-.venv\Scripts\python.exe pause_control.py status
+.venv\Scripts\python.exe src.tools.pause_control status
 ```
 
 Для подготовленной identity:
 
 ```powershell
-.venv\Scripts\python.exe pause_control.py pause --confirm-pid 26492
-.venv\Scripts\python.exe pause_control.py resume --confirm-pid 26492
+.venv\Scripts\python.exe src.tools.pause_control pause --confirm-pid 26492
+.venv\Scripts\python.exe src.tools.pause_control resume --confirm-pid 26492
 ```
 
 Каждое действие перепроверяет binary hash, подпись, версию и identity.
@@ -60,7 +60,7 @@ Status сообщает наличие identity и последнюю коман
 ## Пауза прогона новых энкодеров
 
 13 декабря 2026 в 05:00 МСК по команде пользователя привязан
-native worker PID 77372 (`-u sweep_gpu.py --bf16 --models rosberta`,
+native worker PID 77372 (`-u src.pipeline.sweep_gpu --bf16 --models rosberta`,
 launcher 48744), прежняя привязка сохранена как
 `target_20261211_closed.json`. `prepare` и `status` прошли.
 Выполнена одна bound pause PID 77372, exit 0,

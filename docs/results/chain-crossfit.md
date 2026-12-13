@@ -121,7 +121,7 @@ OOF-пороги, метрики, folds и интервал.
 
 ## Артефакты и проверки
 
-Код: `chain_crossfit.py`, `chain_crossfit_trial.py` и тесты.
+Код: `src.models.chain_crossfit`, `src.models.chain_crossfit_trial` и тесты.
 Артефакты: `artifacts/chain_crossfit/cv/`.
 Логи и preflight: `artifacts/chain_crossfit_setup/`.
 Источники A/B и все старые ответы остаются неизменными.
@@ -154,7 +154,7 @@ fit-only mean/std, scores, пороги, метрики, интервал и gat
 на val/test используется только full body и full head.
 
 Финальные файлы создаются в `artifacts/chain_final/`.
-Код адаптера: `chain_final.py`, тесты: `test_chain_final.py`.
+Код адаптера: `src.models.chain_final`, тесты: `test_chain_final.py`.
 Исходные CV-файлы не редактируются, их хеши продолжают проверяться.
 
 Val оценивается один раз по прежним raw score caches и аннотациям.

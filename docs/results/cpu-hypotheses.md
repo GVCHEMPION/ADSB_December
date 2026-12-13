@@ -55,7 +55,7 @@ val-проверка относительно v4: macro-F1 строго выше
 Меняются только прежние 48 hashed semantic-признаков внутри матрицы 131.
 Sparse, legacy и LLM-tag probabilities, LLM-аннотации,
 все остальные признаки и извлечение кандидатов сохраняются.
-Исходный `semantic_features.py` и его зависимости не редактируются.
+Исходный `src.features.semantic_features` и его зависимости не редактируются.
 
 Новый модуль задаёт четыре фиксированных изменения:
 
@@ -84,7 +84,7 @@ feature namespaces и алгоритм хеширования сохраняют
 Всего 50 новых CatBoost и 20 head, только CPU.
 Ни одного encoder checkpoint не обучается и не загружается.
 
-Файлы: `cue_features.py`, `cue_trial.py` и тесты.
+Файлы: `src.features.cue_features`, `src.models.cue_trial` и тесты.
 Артефакты: `artifacts/cue_refinement/cv/`.
 
 ## H: semantic-теги непосредственно в head
@@ -125,7 +125,7 @@ Full head обучается на всей C с A OOF body-оценками.
 На E используется прежний A/full body и новый full head.
 Всего 20 новых head-моделей, только CPU.
 
-Файлы: `semantic_head.py`, `semantic_head_trial.py` и тесты.
+Файлы: `src.models.semantic_head`, `src.models.semantic_head_trial` и тесты.
 Артефакты: `artifacts/semantic_head/cv/`.
 
 ## Provenance и проверки

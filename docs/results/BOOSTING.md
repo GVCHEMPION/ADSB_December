@@ -120,7 +120,7 @@ LightGBM 1.0, XGBoost 1.0. Эти числа подтверждают работ
 ## Команда CV
 
 ```powershell
-.venv\Scripts\python.exe boosting_trial.py
+.venv\Scripts\python.exe src.models.boosting_trial
 ```
 
 Результаты записываются в `artifacts/boosting/`.

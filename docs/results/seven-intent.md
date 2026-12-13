@@ -49,8 +49,8 @@
 Повтор в окружении [seventh-run.md](../guides/seventh-run.md):
 
 ```powershell
-& $py seven_intent.py
-& $py seven_intent.py natural
+& $py src.stages.seven_intent
+& $py src.stages.seven_intent natural
 ```
 
 Файлы `seven_intent.json` и `seven_natural.json` создаются однократно

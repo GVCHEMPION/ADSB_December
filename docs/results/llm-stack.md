@@ -102,17 +102,17 @@ Preflight восстановил оба контроля, все held-out зап
 и подтвердил установленное окружение без новых пакетов:
 `artifacts/llm_stack_setup/cache_preflight.{json,log}`, exit 0.
 
-Реализация: `llm_stack.py`, `llm_stack_trial.py`.
+Реализация: `src.llm.llm_stack`, `src.llm.llm_stack_trial`.
 Артефакты: `artifacts/llm_stack/`.
 Проверки и логи: `artifacts/llm_stack_setup/`.
 
 ```powershell
-.venv\Scripts\python.exe llm_stack_trial.py
+.venv\Scripts\python.exe src.llm.llm_stack_trial
 ```
 
 ### Проверки перед прогоном
 
-После сведения реализации прошли 352 теста, `check_no_comments.py`
+После сведения реализации прошли 352 теста, `src.core.check_no_comments`
 и `git diff --check`, exit 0.
 Лог: `artifacts/llm_stack_setup/tests.log`.
 

@@ -113,7 +113,7 @@ CatBoost переобучаются на новой матрице; старые
 Сохраняются 5 encoder checkpoints, 50 CatBoost, 20 head-моделей.
 Параметры, salts и число folds фиксированы как у цепочки.
 Папка: `artifacts/listwise/cv/`.
-Код: `listwise_encoder.py`, `listwise_trial.py` и тесты.
+Код: `src.models.listwise_encoder`, `src.models.listwise_trial` и тесты.
 
 ## Эксперимент N: nested OOF базовых скореров
 
@@ -151,7 +151,7 @@ Full head обучается только на C records из body OOF.
 
 Сохраняются 30 новых base checkpoints, 50 CatBoost, 20 head-моделей.
 Папка: `artifacts/nested_base/cv/`.
-Код: `nested_base.py`, `nested_trial.py` и тесты.
+Код: `src.models.nested_base`, `src.models.nested_trial` и тесты.
 Основное ограничение — сдвиг scores между внутренними базовыми моделями
 на половине F и прежними внешними моделями на всём F.
 Этот сдвиг измеряется только честным внешним CV и не исправляется по E.
@@ -202,7 +202,7 @@ false price при gold NONE, false NONE и wrong price,
 
 Оба писателя сведены в родительскую ветку.
 Исправлены runtime-граница row indices/records во внутренних base fitters
-и provenance-привязки импортированного `chain_final.py` и файлов контроля.
+и provenance-привязки импортированного `src.models.chain_final` и файлов контроля.
 Параметры, folds и обучающие протоколы не менялись.
 
 Полный suite: **553 теста, OK**, exit 0.
