@@ -66,3 +66,11 @@ $env:CUDA_VISIBLE_DEVICES='-1'
 частоты исходов при наличии/отсутствии цены. Число кандидатов учитывает
 повторные упоминания. Диагностика не меняет прогнозы и критерии отбора.
 Разбор [расхождения с платформой](platform-gap.md) выполняется отдельно.
+
+Дополнительные CPU-проверки по `experiment-plan.md`:
+
+```powershell
+& $py seven_gray.py
+& $py seven_robust.py
+& $py seven_stability.py gray gray_pool robust prior
+```
