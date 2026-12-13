@@ -1,11 +1,13 @@
 import argparse
 import gc
+import hashlib
 import time
 
 import torch
 
 import bge_smoke
 import bge_trial
+import extra_models
 import sweep_encoder
 from baseline import Encoded
 from bge_setup import sha256_file
@@ -24,8 +26,22 @@ VARIANTS = (*REPOS, "kasya_aux")
 DEVICE = "cuda"
 
 
+def freeze_lower_half(model):
+    stack = model.encoder.encoder
+    require(len(stack.block) == 24, "Unexpected FRIDA depth")
+    model.encoder.get_input_embeddings().requires_grad_(False)
+    for block in stack.block[:12]:
+        block.requires_grad_(False)
+    require(all(p.requires_grad for p in stack.block[12:].parameters()), "Frozen upper block")
+
+
 def build(path, seed, auxiliary, checkpoint):
-    tokenizer, model = sweep_encoder.build(path, DEVICE, seed, auxiliary=auxiliary)
+    if path.name == "frida":
+        import frida_adapter
+        tokenizer, model = frida_adapter.build(path, DEVICE, seed)
+        freeze_lower_half(model)
+    else:
+        tokenizer, model = sweep_encoder.build(path, DEVICE, seed, auxiliary=auxiliary)
     if checkpoint:
         bge_smoke.enable_checkpointing(model.encoder)
     return tokenizer, model
@@ -36,18 +52,46 @@ def clear():
     torch.cuda.empty_cache()
 
 
+def frozen_digest(model):
+    checksum = hashlib.sha256()
+    for parameter in model.parameters():
+        if not parameter.requires_grad:
+            checksum.update(parameter.detach().cpu().contiguous().numpy())
+    return checksum.hexdigest()
+
+
+def padding_probe(tokenizer, model):
+    model.eval()
+    with torch.no_grad():
+        pair = sweep_encoder.PROBE
+        plain = tokenizer(*pair, return_tensors="pt")
+        padded = tokenizer(*pair, padding="max_length", max_length=64, return_tensors="pt")
+        length = plain["input_ids"].shape[1]
+        require(length < 64 and torch.equal(padded["input_ids"][:, :length], plain["input_ids"])
+                and padded["attention_mask"].sum().item() == length, "Padding mask mismatch")
+        values = [model(**{k: v.to(DEVICE) for k, v in batch.items()}) for batch in (plain, padded)]
+        error = (values[0] - values[1]).abs().max().item()
+        require(error <= 1e-4, "Right padding changed the prediction")
+        return error
+
+
 def probe(path, rows, tags, auxiliary, bf16, micro, checkpoint):
     torch.cuda.reset_peak_memory_stats()
     tokenizer, model = build(path, 2841, auxiliary, checkpoint)
     subset, _ = bge_smoke.choose_fit_rows(rows, 64)
     data = bge_trial.encode_split(subset, tokenizer, tags)
     check_alignment(Encoded(subset), data)
+    padding_error = padding_probe(tokenizer, model) if path.name in extra_models.REPOS else None
+    frozen = frozen_digest(model)
     history = sweep_encoder.train(model, data, DEVICE, 2841, epochs=1, micro=micro,
                                   bf16=bf16, auxiliary=auxiliary)
+    require(frozen_digest(model) == frozen, "Frozen weights changed")
     scores = bge_trial.encoder_predict(model, data, DEVICE)
     require(len(scores) >= 64 and all(0 <= x <= 1 for x in scores), "Smoke predictions invalid")
     return {"micro": micro, "checkpoint": checkpoint, "bf16": bf16, "auxiliary": auxiliary,
             "history": history, "candidates": len(scores), "fallbacks": data.marker_fallbacks,
+            "padding_error": padding_error, "frozen_sha256": frozen,
+            "trainable": sum(p.numel() for p in model.parameters() if p.requires_grad),
             "peak": torch.cuda.max_memory_reserved(), "parameters": sum(p.numel() for p in model.parameters())}
 
 
@@ -56,7 +100,8 @@ def smoke(path, rows, tags, auxiliary, bf16):
     free, total = torch.cuda.mem_get_info()
     cap = bge_smoke.memory_cap(free, total)
     torch.cuda.memory.set_per_process_memory_fraction(cap / total)
-    for micro, checkpoint in ((8, False), (4, False), (4, True)):
+    profiles = ((4, True), (2, True), (1, True)) if path.name == "frida" else ((8, False), (4, False), (4, True))
+    for micro, checkpoint in profiles:
         try:
             profile = probe(path, rows, tags, auxiliary, bf16, micro, checkpoint)
             print("SMOKE", path.name, profile, flush=True)
@@ -80,11 +125,13 @@ def fold_run(folder, path, i, rows, tags, config):
     parts = outer_split(rows, i)
     aux = config["auxiliary"]
     tokenizer, model = build(path, seed, aux, config["checkpoint"])
+    frozen_before = frozen_digest(model)
     fit = bge_trial.encode_split(parts["fit"], tokenizer, tags)
     require(candidate_signature(fit) == read_json(bge_trial.OUTPUT / f"cv/fold_{i}/fit.json")["candidate_signature"],
             "Training candidates differ")
     history = sweep_encoder.train(model, fit, DEVICE, seed, micro=config["micro"],
                                   bf16=config["bf16"], auxiliary=aux)
+    require(frozen_digest(model) == frozen_before, "Frozen parameters changed during training")
     scores, frames = [], []
     for split in ("calibration", "evaluation"):
         data = Encoded(parts[split])
@@ -103,16 +150,23 @@ def fold_run(folder, path, i, rows, tags, config):
     x, y = matrices(i, cal, ev, *scores, tags)
     result = run_body(cal, ev, x, y)
     result["encoder_scores"] = scores
-    save_fold(folder, i, cal, ev, result, {"history": history, "peak": peak, "seed": seed,
+    save_fold(folder, i, cal, ev, result, {"history": history, "peak": peak, "seed": seed, "frozen_sha256": frozen_before,
               "checkpoint_sha256": sha256_file(weights), "seconds": time.monotonic() - start})
 
 
 def run(name, rows, tags, bf16):
     folder = OUT / name
     folder.mkdir(exist_ok=True)
-    path = model_dir("kasya" if name == "kasya_aux" else name)
+    if name in extra_models.REPOS:
+        path = extra_models.model_dir(name)
+        sources = ["extra_models.py", "extra-sweep.md"]
+        if name == "frida":
+            sources.append("frida_adapter.py")
+    else:
+        path = model_dir("kasya" if name == "kasya_aux" else name)
+        sources = [str(PLAN)]
     binding = {p: digest(p) for p in ("sweep_encoder.py", "sweep_gpu.py", "sweep_body.py",
-                                       "sweep_trial.py", "sweep-plan.md", str(PLAN))}
+                                       "sweep_trial.py", "sweep-plan.md", *sources)}
     profile = folder / "smoke.json"
     if not profile.exists():
         config = smoke(path, outer_split(rows, 0)["fit"], tags, name == "kasya_aux", bf16)
@@ -140,7 +194,7 @@ def run(name, rows, tags, bf16):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bf16", action="store_true")
-    parser.add_argument("--models", nargs="+", choices=VARIANTS, default=VARIANTS)
+    parser.add_argument("--models", nargs="+", choices=(*VARIANTS, *extra_models.REPOS), default=VARIANTS)
     args = parser.parse_args()
     torch.set_num_threads(4)
     require(torch.cuda.is_available(), "CUDA unavailable")

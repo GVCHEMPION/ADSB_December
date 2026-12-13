@@ -250,7 +250,6 @@ def train(model, data, device, seed, *, epochs=3, micro=8, bf16=False, auxiliary
         for epoch in range(1, epochs + 1):
             rng.shuffle(order)
             model.train()
-            model.requires_grad_(True)
             total = 0.0
             steps = 0
             for start in range(0, len(order), effective):
