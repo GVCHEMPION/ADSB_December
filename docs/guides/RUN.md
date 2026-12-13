@@ -130,7 +130,7 @@ b282970781e1e577bfa26de61b47361b1ac851bbf2589dc5b86600847efeed3a
 Transport 0.885. Первая отправка сохранена в `artifacts/submission_v1/`.
 Исходный `answer.csv` остаётся файлом первой отправки.
 
-Протокол второй серии зафиксирован в [ROUND2.md](ROUND2.md).
+Протокол второй серии зафиксирован в [ROUND2.md](../results/ROUND2.md).
 
 ```powershell
 python round2.py screen
@@ -149,7 +149,7 @@ python round2.py final
 
 Подготовлена отдельная uv-среда `.venv` и закреплённая локальная модель.
 Происхождение, разрешение на зависимости, проверки и протокол:
-[NEURAL.md](NEURAL.md).
+[NEURAL.md](../results/NEURAL.md).
 
 Для полного набора тестов с нейронным компонентом используется эта среда:
 
@@ -164,7 +164,7 @@ python round2.py final
 целевой путь — `artifacts/encoder/submission/answer.csv`.
 
 Следующая серия объединения уже обученных моделей описана в
-[FUSION.md](FUSION.md):
+[FUSION.md](../results/FUSION.md):
 
 ```powershell
 .venv\Scripts\python.exe fusion_trial.py
