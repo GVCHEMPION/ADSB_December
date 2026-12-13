@@ -38,6 +38,16 @@ python -m unittest discover -s tests -t . -q
 python -m src.core.baseline --epochs 10 --learning-rate 0.003 --output artifacts/internal_v2
 ```
 
+Через uv то же самое. `uv.lock` фиксирует 66 пакетов, torch берётся с индекса `download.pytorch.org/whl/cu126`:
+
+```powershell
+uv sync                 # новое окружение; ставит пакеты из uv.lock
+uv run --no-sync python -m unittest discover -s tests -t . -q
+uv run --no-sync python -m src.core.baseline --epochs 10 --learning-rate 0.003 --output artifacts/internal_v2
+```
+
+Флаг `--no-sync` нужен, когда уже есть готовый `.venv`: без него `uv run` сверяет окружение с `uv.lock` и может начать установку.
+
 Скрипт сам делит `train.csv` на части для обучения, настройки порогов и проверки. В [RUN.md](docs/guides/RUN.md) описано, как подготовить файл с ответами.
 
 Готовый CSV с колонками `chat_id,target_price` можно проверить отдельно:
