@@ -22,7 +22,7 @@ from v5_final import require
 SOURCE = OUT / "service_verify_5"
 
 
-def describe(row, item, flags, context):
+def describe(row, item, flags, context, prior_only=False):
     messages = row["messages"]
     pos = item.message
     text = messages[pos]["text"]
@@ -33,6 +33,8 @@ def describe(row, item, flags, context):
         parts += [center] + [label for label, active in zip(
             ("цена продавца ранее", "продавец повторил", "покупатель повторил"), flags, strict=True) if active]
         for step, when in ((-1, "до"), (1, "после")):
+            if prior_only and step == 1:
+                break
             seen = set()
             j = pos + step
             while 0 <= j < len(messages) and len(seen) < 2:

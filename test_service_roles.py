@@ -2,9 +2,22 @@ import unittest
 
 from service_roles import Encoded, adjust, documents, origin
 from service_intent import Dialogues
+from service_augment import past
 
 
 class ServiceRoleTests(unittest.TestCase):
+    def test_past_copy_hides_future_repetitions(self):
+        data = Encoded([dict(group="g", chat_id="id", vertical="Services", target="500",
+                             messages=[dict(side=False, text="могу 500"),
+                                       dict(side=True, text="за 500 мало"),
+                                       dict(side=False, text="всё равно 500")])])
+        first, last = past(data, origin(data))
+        self.assertNotIn("повторил", first)
+        self.assertNotIn("мало", first)
+        self.assertIn("покупатель повторил", last)
+        self.assertIn("цена продавца ранее", last)
+        self.assertIn("мало", last)
+
     def test_one_intent_per_dialogue_and_no_inference_targets(self):
         events = []
 
