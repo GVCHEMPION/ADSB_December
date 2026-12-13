@@ -20,7 +20,16 @@ from sweep_trial import OUT, V5, finish, inputs, save_fold
 from v5_final import require
 
 
-def vectors(data, tags, tokenizer, model, columns, slot):
+def replay_batches(ids, size, device):
+    if device == "cuda":
+        for start in sorted({i // 4 * 4 for i in ids}):
+            yield list(range(start, min(start + 4, size)))
+    else:
+        for start in range(0, len(ids), 16):
+            yield ids[start:start + 16]
+
+
+def vectors(data, tags, tokenizer, model, columns, slot, device):
     encoded = encode_split(data.rows, tokenizer, tags)
     check_alignment(data, encoded)
     ids = candidate_indices(data, [i for i, r in enumerate(data.rows) if r["vertical"] == "Services"])
@@ -29,16 +38,15 @@ def vectors(data, tags, tokenizer, model, columns, slot):
     x = np.zeros((len(data.candidates), model.head.in_features + 1), dtype=np.float32)
     delta = 0.0
     with torch.no_grad():
-        for start in range(0, len(ids), 16):
-            batch_ids = ids[start:start + 16]
-            batch, _ = encoded.batch(batch_ids, "cpu")
+        for batch_ids in replay_batches(ids, len(data.candidates), device):
+            batch, _ = encoded.batch(batch_ids, device)
             hidden = model.encoder(**batch).last_hidden_state
             mask = batch["input_ids"] == model.marker_id
             require(bool((mask.sum(1) == 1).all()), "Missing marker")
             state = torch.cat((hidden[:, 0], hidden[mask]), dim=1)
             scores = torch.sigmoid(model.head(state).flatten()).tolist()
             delta = max(delta, max(abs(p - columns[slot][j]) for p, j in zip(scores, batch_ids, strict=True)))
-            x[batch_ids, :-1] = state.numpy()
+            x[batch_ids, :-1] = state.cpu().numpy()
     require(delta <= 1e-4, f"Encoder score drift {delta}")
     norms = np.linalg.norm(x[ids, :-1], axis=1, keepdims=True)
     require(np.isfinite(norms).all() and (norms > 0).all(), "Invalid hidden vector")
@@ -78,17 +86,17 @@ def blend(data, body, head, verifier):
     return result
 
 
-def verify_one(name, i, cal, ev, tags, left, right):
+def verify_one(name, i, cal, ev, tags, left, right, device):
     checkpoint = OUT / name / f"fold_{i}.pt"
     ref = read_json(checkpoint.with_suffix(".json"))
     require(digest(checkpoint) == ref["metadata"]["checkpoint_sha256"], "Checkpoint drift")
     path = model_dir("kasya" if name == "kasya_aux" else name)
     tokenizer, model = sweep_encoder.build(path, "cpu", 2841 + i, auxiliary=name == "kasya_aux")
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
-    model.eval()
+    model.to(device).eval()
     slot = NAMES.index(name) + 1
-    x, labels, dc = vectors(cal, tags, tokenizer, model, left, slot)
-    y, _, de = vectors(ev, tags, tokenizer, model, right, slot)
+    x, labels, dc = vectors(cal, tags, tokenizer, model, left, slot, device)
+    y, _, de = vectors(ev, tags, tokenizer, model, right, slot, device)
     del model
     a, b = predict(cal, ev, x, y, labels)
     return a, b, max(dc, de)
@@ -103,6 +111,7 @@ def main(count=4, trio=False):
     proof = read_json(source / "decision_audit.json")
     folder.mkdir(exist_ok=False)
     models = NAMES[:3] if trio else NAMES[:1]
+    device = "cuda" if trio else "cpu"
     truth, old, new = [], [], []
     for i in range(5):
         cal, ev, left, right, hashes = fold(rows, i, NAMES[:count - 1])
@@ -110,7 +119,7 @@ def main(count=4, trio=False):
         require(proof["verified"] and proof["hashes"][i] == digest(src), "Stack changed")
         result = read_json(src)
         require(result["metadata"]["sources"] == hashes, "Different encoders")
-        replay = [verify_one(key, i, cal, ev, tags, left, right) for key in models]
+        replay = [verify_one(key, i, cal, ev, tags, left, right, device) for key in models]
         a, b = [np.mean([item[j] for item in replay], axis=0) for j in (0, 1)]
         oof = blend(cal, result["oof"], result["row_probabilities"], a)
         probs = blend(ev, result["body"], result["probabilities"], b)
@@ -123,7 +132,7 @@ def main(count=4, trio=False):
         new.extend(texts)
         result.update(texts=texts, probabilities=probs, thresholds=cut, row_probabilities=oof,
                       metrics=metrics(ev.rows, texts))
-        save_fold(folder, i, cal, ev, result, {"source": digest(src), "models": list(models),
+        save_fold(folder, i, cal, ev, result, {"source": digest(src), "models": list(models), "device": device,
                                                "max_delta": max(item[2] for item in replay)})
     finish(folder, rows)
     audit(folder, rows, read_json(V5 / "folds.json"))

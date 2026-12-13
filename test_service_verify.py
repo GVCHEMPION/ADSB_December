@@ -2,10 +2,15 @@ import unittest
 from types import SimpleNamespace
 
 from expected_f1 import expected_cutoff
-from service_verify import blend
+from service_verify import blend, replay_batches
 
 
 class ServiceTests(unittest.TestCase):
+    def test_replay_preserves_original_padding_groups(self):
+        batches = list(replay_batches([9, 3, 0, 8], 10, "cuda"))
+        self.assertEqual(batches, [[0, 1, 2, 3], [8, 9]])
+        self.assertEqual(list(replay_batches([9, 3, 0, 8], 10, "cpu")), [[9, 3, 0, 8]])
+
     def test_tied_confidences_move_together(self):
         rows = [dict(target=t, text=x, vertical="Services") for t, x in
                 [("500", "500"), ("NONE", "200"), ("NONE", "300"), ("NONE", "NONE")]]
