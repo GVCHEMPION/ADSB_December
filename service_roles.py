@@ -51,11 +51,16 @@ def documents(data, flags, context):
             if row["vertical"] == "Services" for i in range(s, e)]
 
 
-def lexical(fit, cal, ev, flags, context):
-    ids, docs = zip(*documents(fit, flags[0], context))
+def fit_text(docs, labels):
     vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(3, 5), min_df=2, sublinear_tf=True)
     model = LogisticRegression(C=4, solver="liblinear", random_state=731, max_iter=500)
-    model.fit(vectorizer.fit_transform(docs), np.asarray(candidate_labels(fit))[list(ids)])
+    model.fit(vectorizer.fit_transform(docs), labels)
+    return vectorizer, model
+
+
+def lexical(fit, cal, ev, flags, context):
+    ids, docs = zip(*documents(fit, flags[0], context))
+    vectorizer, model = fit_text(docs, np.asarray(candidate_labels(fit))[list(ids)])
     result = []
     for data, values in zip((cal, ev), flags[1:], strict=True):
         indices, docs = zip(*documents(data, values, context))
@@ -83,15 +88,15 @@ def errors(rows, texts):
     return dict(result)
 
 
-def evaluate(folder, rows, truth, old):
+def evaluate(folder, rows, truth, old, source=SOURCE):
     goal = finish(folder, rows)
     audit(folder, rows, read_json(V5 / "folds.json"))
     folds = [read_json(folder / f"fold_{i}.json") for i in range(5)]
     texts = [t for f in folds for t in f["texts"]]
     improved = sum(f["metrics"]["Services"]["f1"] >
-                   read_json(SOURCE / f"fold_{i}.json")["metrics"]["Services"]["f1"]
+                   read_json(source / f"fold_{i}.json")["metrics"]["Services"]["f1"]
                    for i, f in enumerate(folds))
-    evidence = dict(interval=paired_interval(truth, old, texts), improved=improved,
+    evidence = dict(source=source.name, interval=paired_interval(truth, old, texts), improved=improved,
                     services=metrics(truth, texts)["Services"], errors=errors(truth, texts))
     exclusive_write(folder / "vs_leader.json", evidence)
     print("LEADER", folder.name, evidence, flush=True)
