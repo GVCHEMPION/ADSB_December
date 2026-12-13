@@ -1,6 +1,7 @@
 """Explicit pause/resume control for the bound BGE-M3 CV worker.
 
-prepare binds one native leaf python.exe running ``-u bge_trial.py`` whose
+prepare binds one native leaf python.exe running ``-u bge_trial.py`` or
+``-u sweep_gpu.py`` whose
 process chain contains the repository venv launcher. status is read-only.
 pause and resume require ``--confirm-pid`` matching the bound PID and re-check
 the exact identity immediately before calling the approved PsSuspend binary.
@@ -24,7 +25,7 @@ from pathlib import Path
 TOOL_SHA256 = "09f76ced3e479fbfbbddb7cbe002c32011eda9f8cb7d60d8a3aa04b51cff3ffa"
 TOOL_VERSION = "1.09"
 PUBLISHER = "microsoft corporation"
-WORKER_SCRIPT = "bge_trial.py"
+WORKER_SCRIPTS = ("bge_trial.py", "sweep_gpu.py")
 PYTHON_NAMES = {"python.exe"}
 
 CIM_SCRIPT = (
@@ -188,12 +189,12 @@ def under_venv(path, root):
 
 def script_arg_matches(arg, root):
     cleaned = arg.strip('"')
-    if Path(cleaned).name.casefold() != WORKER_SCRIPT:
+    if Path(cleaned).name.casefold() not in WORKER_SCRIPTS:
         return False
     if "\\" not in cleaned and "/" not in cleaned:
         return True
-    return os.path.normcase(str(Path(cleaned))) == os.path.normcase(
-        str(Path(root) / WORKER_SCRIPT))
+    return os.path.normcase(str(Path(cleaned))) in {
+        os.path.normcase(str(Path(root) / name)) for name in WORKER_SCRIPTS}
 
 
 def is_worker(proc, root):
