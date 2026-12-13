@@ -1,3 +1,5 @@
+import argparse
+
 import numpy as np
 import torch
 from sklearn.linear_model import LogisticRegression
@@ -18,7 +20,7 @@ from sweep_trial import OUT, V5, finish, inputs, save_fold
 from v5_final import require
 
 
-def vectors(data, tags, tokenizer, model, columns):
+def vectors(data, tags, tokenizer, model, columns, slot):
     encoded = encode_split(data.rows, tokenizer, tags)
     check_alignment(data, encoded)
     ids = candidate_indices(data, [i for i, r in enumerate(data.rows) if r["vertical"] == "Services"])
@@ -35,9 +37,9 @@ def vectors(data, tags, tokenizer, model, columns):
             require(bool((mask.sum(1) == 1).all()), "Missing marker")
             state = torch.cat((hidden[:, 0], hidden[mask]), dim=1)
             scores = torch.sigmoid(model.head(state).flatten()).tolist()
-            delta = max(delta, max(abs(p - columns[1][j]) for p, j in zip(scores, batch_ids, strict=True)))
+            delta = max(delta, max(abs(p - columns[slot][j]) for p, j in zip(scores, batch_ids, strict=True)))
             x[batch_ids, :-1] = state.numpy()
-    require(delta <= 1e-4, f"Kasya score drift {delta}")
+    require(delta <= 1e-4, f"Encoder score drift {delta}")
     norms = np.linalg.norm(x[ids, :-1], axis=1, keepdims=True)
     require(np.isfinite(norms).all() and (norms > 0).all(), "Invalid hidden vector")
     x[ids, :-1] /= norms
@@ -76,31 +78,40 @@ def blend(data, body, head, verifier):
     return result
 
 
-def main():
+def verify_one(name, i, cal, ev, tags, left, right):
+    checkpoint = OUT / name / f"fold_{i}.pt"
+    ref = read_json(checkpoint.with_suffix(".json"))
+    require(digest(checkpoint) == ref["metadata"]["checkpoint_sha256"], "Checkpoint drift")
+    path = model_dir("kasya" if name == "kasya_aux" else name)
+    tokenizer, model = sweep_encoder.build(path, "cpu", 2841 + i, auxiliary=name == "kasya_aux")
+    model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
+    model.eval()
+    slot = NAMES.index(name) + 1
+    x, labels, dc = vectors(cal, tags, tokenizer, model, left, slot)
+    y, _, de = vectors(ev, tags, tokenizer, model, right, slot)
+    del model
+    a, b = predict(cal, ev, x, y, labels)
+    return a, b, max(dc, de)
+
+
+def main(count=4, trio=False):
     torch.set_num_threads(4)
     rows, tags = inputs()
-    folder = OUT / "service_verify"
-    folder.mkdir(exist_ok=False)
-    source = OUT / "multi_4_stack"
+    name = "service_trio" if trio else "service_verify"
+    folder = OUT / (name if count == 4 else f"{name}_{count}")
+    source = OUT / f"multi_{count}_stack"
     proof = read_json(source / "decision_audit.json")
-    path = model_dir("kasya")
+    folder.mkdir(exist_ok=False)
+    models = NAMES[:3] if trio else NAMES[:1]
     truth, old, new = [], [], []
     for i in range(5):
-        cal, ev, left, right, hashes = fold(rows, i, NAMES[:3])
+        cal, ev, left, right, hashes = fold(rows, i, NAMES[:count - 1])
         src = source / f"fold_{i}.json"
         require(proof["verified"] and proof["hashes"][i] == digest(src), "Stack changed")
         result = read_json(src)
         require(result["metadata"]["sources"] == hashes, "Different encoders")
-        checkpoint = OUT / "kasya" / f"fold_{i}.pt"
-        ref = read_json(checkpoint.with_suffix(".json"))
-        require(digest(checkpoint) == ref["metadata"]["checkpoint_sha256"], "Checkpoint drift")
-        tokenizer, model = sweep_encoder.build(path, "cpu", 2841 + i)
-        model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
-        model.eval()
-        x, labels, dc = vectors(cal, tags, tokenizer, model, left)
-        y, _, de = vectors(ev, tags, tokenizer, model, right)
-        del model
-        a, b = predict(cal, ev, x, y, labels)
+        replay = [verify_one(key, i, cal, ev, tags, left, right) for key in models]
+        a, b = [np.mean([item[j] for item in replay], axis=0) for j in (0, 1)]
         oof = blend(cal, result["oof"], result["row_probabilities"], a)
         probs = blend(ev, result["body"], result["probabilities"], b)
         cut = chain_thresholds(make_records(cal, result["oof"]), oof)
@@ -112,11 +123,20 @@ def main():
         new.extend(texts)
         result.update(texts=texts, probabilities=probs, thresholds=cut, row_probabilities=oof,
                       metrics=metrics(ev.rows, texts))
-        save_fold(folder, i, cal, ev, result, {"source": digest(src), "max_delta": max(dc, de)})
+        save_fold(folder, i, cal, ev, result, {"source": digest(src), "models": list(models),
+                                               "max_delta": max(item[2] for item in replay)})
     finish(folder, rows)
     audit(folder, rows, read_json(V5 / "folds.json"))
     print("vs stack", paired_interval(truth, old, new))
+    if trio:
+        single = [t for i in range(5) for t in read_json(OUT / "service_verify" / f"fold_{i}.json")["texts"]]
+        print("vs single", paired_interval(truth, single, new))
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--count", type=int, choices=(4, 5, 6), default=4)
+    parser.add_argument("--trio", action="store_true")
+    args = parser.parse_args()
+    require(not args.trio or args.count == 4, "Trio is registered only for four encoders")
+    main(args.count, args.trio)
