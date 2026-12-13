@@ -1,0 +1,122 @@
+import numpy as np
+import torch
+from sklearn.linear_model import LogisticRegression
+
+import sweep_encoder
+from bge_trial import encode_split
+from boosting_trial import candidate_indices, read_json
+from cb_crossfit import row_folds
+from chain_crossfit import chain_thresholds
+from decision_trial import decision_texts
+from fusion_trial import check_alignment
+from multi_encoder import NAMES, fold, pool
+from refusal import make_records
+from round2 import digest, metrics, paired_interval
+from sweep_audit import audit
+from sweep_models import model_dir
+from sweep_trial import OUT, V5, finish, inputs, save_fold
+from v5_final import require
+
+
+def vectors(data, tags, tokenizer, model, columns):
+    encoded = encode_split(data.rows, tokenizer, tags)
+    check_alignment(data, encoded)
+    ids = candidate_indices(data, [i for i, r in enumerate(data.rows) if r["vertical"] == "Services"])
+    ids.sort(key=lambda i: len(encoded.features[i]["input_ids"]))
+    mean = pool(columns)
+    x = np.zeros((len(data.candidates), model.head.in_features + 1), dtype=np.float32)
+    delta = 0.0
+    with torch.no_grad():
+        for start in range(0, len(ids), 16):
+            batch_ids = ids[start:start + 16]
+            batch, _ = encoded.batch(batch_ids, "cpu")
+            hidden = model.encoder(**batch).last_hidden_state
+            mask = batch["input_ids"] == model.marker_id
+            require(bool((mask.sum(1) == 1).all()), "Missing marker")
+            state = torch.cat((hidden[:, 0], hidden[mask]), dim=1)
+            scores = torch.sigmoid(model.head(state).flatten()).tolist()
+            delta = max(delta, max(abs(p - columns[1][j]) for p, j in zip(scores, batch_ids, strict=True)))
+            x[batch_ids, :-1] = state.numpy()
+    require(delta <= 1e-4, f"Kasya score drift {delta}")
+    norms = np.linalg.norm(x[ids, :-1], axis=1, keepdims=True)
+    require(np.isfinite(norms).all() and (norms > 0).all(), "Invalid hidden vector")
+    x[ids, :-1] /= norms
+    x[ids, -1] = [mean[j] for j in ids]
+    return x, encoded.labels.numpy(), delta
+
+
+def predict(cal, ev, x, y, labels):
+    def services(data, indices):
+        return candidate_indices(data, [i for i in indices if data.rows[i]["vertical"] == "Services"])
+
+    def fit(indices):
+        return LogisticRegression(C=1, solver="liblinear", random_state=731, max_iter=500).fit(
+            x[indices], labels[indices])
+
+    oof = np.full(len(x), np.nan)
+    all_ids = services(cal, range(len(cal.rows)))
+    for held in row_folds(cal.rows):
+        select = services(cal, held)
+        train = sorted(set(all_ids) - set(select))
+        oof[select] = fit(train).predict_proba(x[select])[:, 1]
+    require(np.isfinite(oof[all_ids]).all(), "Incomplete OOF")
+    ids = services(ev, range(len(ev.rows)))
+    out = np.full(len(y), np.nan)
+    out[ids] = fit(all_ids).predict_proba(y[ids])[:, 1]
+    return oof, out
+
+
+def blend(data, body, head, verifier):
+    result = list(head)
+    for i, (row, (s, e)) in enumerate(zip(data.rows, data.row_ranges, strict=True)):
+        if row["vertical"] == "Services" and s < e:
+            j = max(range(s, e), key=body.__getitem__)
+            require(0 <= verifier[j] <= 1, "Missing verifier probability")
+            result[i] = (head[i] + float(verifier[j])) / 2
+    return result
+
+
+def main():
+    torch.set_num_threads(4)
+    rows, tags = inputs()
+    folder = OUT / "service_verify"
+    folder.mkdir(exist_ok=False)
+    source = OUT / "multi_4_stack"
+    proof = read_json(source / "decision_audit.json")
+    path = model_dir("kasya")
+    truth, old, new = [], [], []
+    for i in range(5):
+        cal, ev, left, right, hashes = fold(rows, i, NAMES[:3])
+        src = source / f"fold_{i}.json"
+        require(proof["verified"] and proof["hashes"][i] == digest(src), "Stack changed")
+        result = read_json(src)
+        require(result["metadata"]["sources"] == hashes, "Different encoders")
+        checkpoint = OUT / "kasya" / f"fold_{i}.pt"
+        ref = read_json(checkpoint.with_suffix(".json"))
+        require(digest(checkpoint) == ref["metadata"]["checkpoint_sha256"], "Checkpoint drift")
+        tokenizer, model = sweep_encoder.build(path, "cpu", 2841 + i)
+        model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
+        model.eval()
+        x, labels, dc = vectors(cal, tags, tokenizer, model, left)
+        y, _, de = vectors(ev, tags, tokenizer, model, right)
+        del model
+        a, b = predict(cal, ev, x, y, labels)
+        oof = blend(cal, result["oof"], result["row_probabilities"], a)
+        probs = blend(ev, result["body"], result["probabilities"], b)
+        cut = chain_thresholds(make_records(cal, result["oof"]), oof)
+        texts = decision_texts(result["records"], probs, cut)
+        for r, u, v in zip(ev.rows, result["texts"], texts, strict=True):
+            require(r["vertical"] == "Services" or u == v, "Changed other category")
+        truth.extend(ev.rows)
+        old.extend(result["texts"])
+        new.extend(texts)
+        result.update(texts=texts, probabilities=probs, thresholds=cut, row_probabilities=oof,
+                      metrics=metrics(ev.rows, texts))
+        save_fold(folder, i, cal, ev, result, {"source": digest(src), "max_delta": max(dc, de)})
+    finish(folder, rows)
+    audit(folder, rows, read_json(V5 / "folds.json"))
+    print("vs stack", paired_interval(truth, old, new))
+
+
+if __name__ == "__main__":
+    main()
