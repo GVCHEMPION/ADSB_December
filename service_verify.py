@@ -29,10 +29,10 @@ def replay_batches(ids, size, device):
             yield ids[start:start + 16]
 
 
-def vectors(data, tags, tokenizer, model, columns, slot, device):
+def vectors(data, tags, tokenizer, model, columns, slot, device, all_rows=False):
     encoded = encode_split(data.rows, tokenizer, tags)
     check_alignment(data, encoded)
-    ids = candidate_indices(data, [i for i, r in enumerate(data.rows) if r["vertical"] == "Services"])
+    ids = candidate_indices(data, [i for i, r in enumerate(data.rows) if all_rows or r["vertical"] == "Services"])
     ids.sort(key=lambda i: len(encoded.features[i]["input_ids"]))
     mean = pool(columns)
     x = np.zeros((len(data.candidates), model.head.in_features + 1), dtype=np.float32)
@@ -55,38 +55,38 @@ def vectors(data, tags, tokenizer, model, columns, slot, device):
     return x, encoded.labels.numpy(), delta
 
 
-def predict(cal, ev, x, y, labels):
-    def services(data, indices):
-        return candidate_indices(data, [i for i in indices if data.rows[i]["vertical"] == "Services"])
+def predict(cal, ev, x, y, labels, vertical="Services"):
+    def selected(data, indices):
+        return candidate_indices(data, [i for i in indices if data.rows[i]["vertical"] == vertical])
 
     def fit(indices):
         return LogisticRegression(C=1, solver="liblinear", random_state=731, max_iter=500).fit(
             x[indices], labels[indices])
 
     oof = np.full(len(x), np.nan)
-    all_ids = services(cal, range(len(cal.rows)))
+    all_ids = selected(cal, range(len(cal.rows)))
     for held in row_folds(cal.rows):
-        select = services(cal, held)
+        select = selected(cal, held)
         train = sorted(set(all_ids) - set(select))
         oof[select] = fit(train).predict_proba(x[select])[:, 1]
     require(np.isfinite(oof[all_ids]).all(), "Incomplete OOF")
-    ids = services(ev, range(len(ev.rows)))
+    ids = selected(ev, range(len(ev.rows)))
     out = np.full(len(y), np.nan)
     out[ids] = fit(all_ids).predict_proba(y[ids])[:, 1]
     return oof, out
 
 
-def blend(data, body, head, verifier):
+def blend(data, body, head, verifier, all_rows=False):
     result = list(head)
     for i, (row, (s, e)) in enumerate(zip(data.rows, data.row_ranges, strict=True)):
-        if row["vertical"] == "Services" and s < e:
+        if (all_rows or row["vertical"] == "Services") and s < e:
             j = max(range(s, e), key=body.__getitem__)
             require(0 <= verifier[j] <= 1, "Missing verifier probability")
             result[i] = (head[i] + float(verifier[j])) / 2
     return result
 
 
-def verify_one(name, i, cal, ev, tags, left, right, device):
+def verify_one(name, i, cal, ev, tags, left, right, device, all_rows=False):
     checkpoint = OUT / name / f"fold_{i}.pt"
     ref = read_json(checkpoint.with_suffix(".json"))
     require(digest(checkpoint) == ref["metadata"]["checkpoint_sha256"], "Checkpoint drift")
@@ -95,10 +95,18 @@ def verify_one(name, i, cal, ev, tags, left, right, device):
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
     model.to(device).eval()
     slot = NAMES.index(name) + 1
-    x, labels, dc = vectors(cal, tags, tokenizer, model, left, slot, device)
-    y, _, de = vectors(ev, tags, tokenizer, model, right, slot, device)
+    x, labels, dc = vectors(cal, tags, tokenizer, model, left, slot, device, all_rows)
+    y, _, de = vectors(ev, tags, tokenizer, model, right, slot, device, all_rows)
     del model
     a, b = predict(cal, ev, x, y, labels)
+    if all_rows:
+        for vertical in ("Goods", "Realty", "Transport"):
+            u, v = predict(cal, ev, x, y, labels, vertical)
+            for dest, src in ((a, u), (b, v)):
+                mask = np.isfinite(src)
+                require(np.isnan(dest[mask]).all(), "Overlapping categories")
+                dest[mask] = src[mask]
+        require(np.isfinite(a).all() and np.isfinite(b).all(), "Missing category")
     return a, b, max(dc, de)
 
 
