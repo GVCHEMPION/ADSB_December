@@ -40,11 +40,21 @@ uv run python -m src.core.validate_submission --test test.csv --answer artifacts
 3. **Собрать второй прогноз.** К пяти моделям с RoSBERTa добавить [экспертов по категориям](src/pipeline/vertical_experts.py). Для каждого фолда нужны `verify_all` и `vertical_four` в `artifacts/encoder_sweep/`. Модули `src.stages.seven_joint` и `src.stages.seven_union` рассчитывают `seven_average_smooth` и `seven_union_both`. После проверки запустить `src.stages.seven_fit`, `src.stages.seven_final`, затем `src.stages.seven_candidate` для создания и повторно для аудита второго `scores.json`.
 4. **Выбрать финальные суммы.** Два файла оценок готовы для `src.tools.replay_v7`. Для исследования качества на пяти фолдах использовались также `src.stages.seven_raise`, `src.stages.seven_overlay` и `src.stages.seven_risk`.
 
+### Как получили входы для пяти фолдов
+
+После расчёта оценок энкодеров в `src.pipeline.sweep_gpu` использовали две ветки:
+
+| Ветка | Последовательность модулей и аргументов | Результат в `artifacts/encoder_sweep/` |
+|---|---|---|
+| Четыре энкодера | `src.encoders.multi_encoder 4`, `src.pipeline.service_verify --trio`, `src.models.verify_all` | `verify_all/` |
+| Пять энкодеров | `src.encoders.multi_encoder 5`, `src.pipeline.service_verify --count 5`, `src.pipeline.service_roles`, `src.pipeline.vertical_experts` | `vertical_four/` |
+
 ### Где нужны исторические файлы
 
 Все указанные модули запускаются как `uv run python -m имя.модуля`. Порядок выше описывает зависимости, автоматической пересборки всей истории из CSV нет:
 
 - [sweep_trial.protected](src/pipeline/sweep_trial.py) сверяет прошлые ответы с манифестом `artifacts/bge_final_setup/answer_hashes_before_final.json`. [sixth_candidate](src/stages/sixth_candidate.py) также проверяет прогнозы и отчёты предыдущих этапов.
+- [Проверка разметки](src/llm/llm_pilot.py) читает модель GGUF и манифесты по путям из `runtime_actual`. В локальной копии есть абсолютные пути. При переносе полного эксперимента на другую машину проверьте их доступность и хеши исходников, включая переводы строк. Короткий расчёт из двух `scores.json` от этих путей не зависит.
 - В v6 для `val` сначала зафиксировали `artifacts/sixth_fit/val_started.json`. После прерывания [sixth_val_recovery](src/stages/sixth_val_recovery.py) сохранил прогнозы в `val_predictions.json` и сверил их с разметкой. Обычный `sixth_check val` этих прогнозов отдельным файлом не сохраняет. Для повтора с готовыми оценками оставьте исходный `sixth_fit` без изменений.
 - [seven_final](src/stages/seven_final.py) сравнивает расчёт на GPU с `artifacts/seven_fit/val.json` и `val_predictions.json`. Эти два файла записывала версия `seven_final.py` из коммита `75397e5`. Нынешняя версия ожидает готовые файлы.
 - Полный аудит включает проверку разметки, исходников и весов. В копии с готовыми входами вплоть до `submission_v7_union/audit.json` и `encoder_sweep/seven_overlay.json` нужны два последовательных запуска `src.stages.seven_raise_candidate`, затем два запуска `src.stages.seven_risk_candidate`. Первый создаёт ответ и отчёт, второй сверяет их и пишет `audit.json`. Каталоги `artifacts/submission_v7_raise` и `artifacts/submission_v7_risk` перед первой сборкой должны отсутствовать. Существующие аудиты защищены от перезаписи.
